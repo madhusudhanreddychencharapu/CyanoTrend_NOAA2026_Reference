@@ -22,8 +22,20 @@ class Science(unittest.TestCase):
         import numpy as np
         from shapely.geometry import box
 
+        from unittest import mock
+
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        # This synthetic L2 has no rhos_443, rhos_510 or cloud_albedo. The TM 366 inputs
+        # are never substituted, so this fixture runs the CLDICE configuration with the
+        # clear-water and mixed-pixel stages off (explicit settings). Tests that need
+        # HABS, clear water or mixed masks enable them and add the bands they use.
+        for name, value in (("CLOUD_MASK_METHOD", "CLDICE"),
+                            ("CI_CLEAR_WATER_CORRECTION", False),
+                            ("MIXED_PIXEL_MASKS", False)):
+            patcher = mock.patch(f"cyanotrend.core.settings.{name}", value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.lakes = gpd.GeoDataFrame(
             {
                 "Hylak_id": [1, 2],
@@ -62,7 +74,9 @@ class Science(unittest.TestCase):
             f.flag_masks = np.array([1, 2, 4, 8], dtype=np.uint32)
             f[:] = np.array([[0, 2, 2, 4, 1, 8], [0, 0, 0, 0, 0, 0]], dtype=np.uint32)
             values = {
+                443: 0.01,
                 490: 0.01,
+                510: 0.02,
                 560: 0.02,
                 620: 0.01,
                 665: 0.03,
@@ -123,13 +137,23 @@ class Science(unittest.TestCase):
     def test_habs_cloud_mask_keeps_cldice_water_with_rhos443(self):
         import netCDF4
         import numpy as np
+        from unittest import mock
         from cyanotrend.core import compact
 
-        with netCDF4.Dataset(self.l2, "a") as ds:
-            geo = ds.groups["geophysical_data"]
-            geo.createVariable("rhos_443", "f4", ("rows", "cols"), fill_value=-32767)[:] = np.full(
-                (2, 6), 0.01, np.float32
-            )
+        # HABS needs cloud_albedo (rhos_443 is in the base fixture). cloud_albedo is NaN
+        # here, so the TM 366 NaN rule switches cldtmp to rhos_865, as the expectations assume.
+        with mock.patch("cyanotrend.core.settings.CLOUD_MASK_METHOD", "HABS"), \
+                mock.patch("cyanotrend.core.settings.CI_CLEAR_WATER_CORRECTION", True):
+            with netCDF4.Dataset(self.l2, "a") as ds:
+                geo = ds.groups["geophysical_data"]
+                geo.createVariable("cloud_albedo", "f4", ("rows", "cols"), fill_value=-32767)[:] = np.full(
+                    (2, 6), np.nan, np.float32
+                )
+            self._check_habs_expectations(compact)
+
+    def _check_habs_expectations(self, compact):
+        import netCDF4
+
         p, _ = compact.extract_lake_only_netcdf(
             self.l2, self.scene, self.lakes, self.root / "habs.nc", config_hash="ref"
         )
@@ -147,6 +171,13 @@ class Science(unittest.TestCase):
         import numpy as np
         from cyanotrend.core import compact
 
+        from unittest import mock
+
+        # Clear-water correction and HABS are on here; HABS needs rhos_443 and cloud_albedo.
+        for name, value in (("CLOUD_MASK_METHOD", "HABS"), ("CI_CLEAR_WATER_CORRECTION", True)):
+            patcher = mock.patch(f"cyanotrend.core.settings.{name}", value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         # Make every pixel a clear-lake spectrum (kd < 0.31, no green peak) that still
         # has a small positive CI, as over the Great Lakes.
         clear = {443: 0.030, 490: 0.028, 560: 0.020, 620: 0.006, 665: 0.005,
@@ -158,6 +189,9 @@ class Science(unittest.TestCase):
                 if f"rhos_{w}" not in geo.variables:
                     geo.createVariable(f"rhos_{w}", "f4", ("rows", "cols"), fill_value=-32767)
                 geo[f"rhos_{w}"][:] = np.full((2, 6), v, np.float32)
+            geo.createVariable("cloud_albedo", "f4", ("rows", "cols"), fill_value=-32767)[:] = np.full(
+                (2, 6), np.nan, np.float32
+            )
         p, _ = compact.extract_lake_only_netcdf(
             self.l2, self.scene, self.lakes, self.root / "clear.nc", config_hash="ref"
         )
@@ -169,6 +203,51 @@ class Science(unittest.TestCase):
             self.assertEqual(int(ds["ci_clear_water_mask"][:].sum()), n)
             self.assertEqual(int(ds["ci_detection_mask"][:].sum()), 0)
             self.assertIn("clear-water", ds.ci_corrections)
+
+    def _copy_l2_without(self, band):
+        """Copy the synthetic L2 with one geophysical band removed."""
+        import netCDF4
+
+        dst = self.root / f"without_{band}.nc"
+        with netCDF4.Dataset(self.l2) as src, netCDF4.Dataset(dst, "w") as out:
+            for name, dim in src.dimensions.items():
+                out.createDimension(name, len(dim))
+            for gname, group in src.groups.items():
+                og = out.createGroup(gname)
+                for vname, var in group.variables.items():
+                    if vname == band:
+                        continue
+                    attrs = {a: var.getncattr(a) for a in var.ncattrs() if a != "_FillValue"}
+                    fill = var._FillValue if "_FillValue" in var.ncattrs() else None
+                    nv = og.createVariable(vname, var.dtype, var.dimensions, fill_value=fill)
+                    nv.setncatts(attrs)
+                    nv[:] = var[:]
+        return dst
+
+    def test_required_output_bands_are_enforced(self):
+        from cyanotrend.core import compact
+
+        # rhos_443 and rhos_510 are written to the outputs and used by the TM 366 tests,
+        # so a missing band is an error with no fallback.
+        for band in ("rhos_443", "rhos_510"):
+            path = self._copy_l2_without(band)
+            with self.assertRaisesRegex(RuntimeError, f"lacks {band}"):
+                compact.extract_lake_only_netcdf(
+                    path, self.scene, self.lakes, self.root / f"no_{band}.nc", config_hash="ref"
+                )
+
+    def test_output_bands_are_written_to_compact_netcdf(self):
+        import netCDF4
+        import numpy as np
+        from cyanotrend.core import compact
+
+        p, _ = compact.extract_lake_only_netcdf(
+            self.l2, self.scene, self.lakes, self.root / "bands.nc", config_hash="ref"
+        )
+        with netCDF4.Dataset(p) as ds:
+            self.assertTrue(np.allclose(ds["rhos_443"][:], 0.01))
+            self.assertTrue(np.allclose(ds["rhos_510"][:], 0.02))
+            self.assertTrue(compact.validate_compact_product(p, config_hash="ref"))
 
     def test_state_attributes_preserve_hydrolakes_coordinates(self):
         import geopandas as gpd
@@ -223,6 +302,11 @@ class Science(unittest.TestCase):
         self.assertEqual(list(table.columns), NOTEBOOK_COLUMNS)
         self.assertEqual(table.native_lake_pixels.sum(), 12)
         raster, _ = exports.export_complete_scene_science_netcdf(self.scene["id"])
+        import netCDF4 as _nc
+        with _nc.Dataset(raster) as ds:
+            self.assertIn("rhos_443", ds.variables)
+            self.assertIn("rhos_510", ds.variables)
+            self.assertIn("rhos_884", ds.variables)
         table["state_name"] = ["West", "East"]
         table["state_id"] = ["s1", "s2"]
         table["latitude"] = [40.001, 40.001]

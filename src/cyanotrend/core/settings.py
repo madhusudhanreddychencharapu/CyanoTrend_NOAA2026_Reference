@@ -101,12 +101,17 @@ CDSE_S3_ENDPOINT = "https://eodata.dataspace.copernicus.eu"
 CDSE_S3_KEYS_URL = "https://s3-keys-manager.cloudferro.com/api/user/credentials"
 
 GLOBAL_ANALYSIS_RHOS_WAVELENGTHS = (490, 560, 620, 665, 681, 709, 754, 865, 885)
+# Bands used by the TM 366 masks (HABS/clear-water rho443, snow/ice rho510). They are
+# required from L2Gen and also written to the lake-pixel and science NetCDF outputs.
+OUTPUT_EXTRA_RHOS_WAVELENGTHS = (443, 510)
 
 ADDITIONAL_INDEX_NAMES = ("MPH", "FAI")
 
 OLCI_L2GEN_RHOS_NAME_OVERRIDES = {885: 884}
 
-V264_SCHEMA = "global-efficient-v2.6.4"
+# Lake-pixel (compact) NetCDF schema. v2.6.5 adds rhos_443 and rhos_510 and the TM 366
+# mask variables' definitions; the processing config hash includes this string.
+COMPACT_SCHEMA = "global-efficient-v2.6.5"
 
 CYAN_STRICT_QA_FLAGS = ("CLDICE", "HISATZEN", "NAVFAIL")
 
@@ -137,27 +142,38 @@ BLOOM_RESCUE_REQUIRE_NIR_OVER_BLUE = True
 # the OLCI default (431, table-based, includes H2O) applies.
 L2GEN_SUITE = "CYAN"
 
-# Extra L2Gen products needed by the HABS cloud test. rhos_443 is required;
-# cloud_albedo is optional (rhos_865 is used where it is unavailable).
+# Extra L2Gen products needed by the HABS cloud test (TM 366 cldalb and rho443).
+# Both are required in the L2Gen output; a missing product is an error.
 HABS_CLOUD_L2_PRODUCTS = ("rhos_443", "cloud_albedo")
 
-# Cloud mask used for exclusion: "HABS" = OCSSW get_cloudmask_meris (turbidity-
-# corrected albedo > 0.08 with scum/glint tests, as used for NASA CyAN CI);
-# "CLDICE" = generic l2gen rhos865/cloud_albedo > 0.027 flag. CLDICE is always
-# kept in cldice_mask as a diagnostic.
+# Cloud mask used for exclusion: "HABS" = NOAA TM NOS NCCOS 366 (2026) Cloud Mask v1.3
+# (Appendix B2 pp. 61-62); "CLDICE" = generic l2gen rhos865/cloud_albedo > 0.027 flag.
+# CLDICE is always kept in cldice_mask as a diagnostic.
 CLOUD_MASK_METHOD = "HABS"
 HABS_CLOUD_THRESHOLD = 0.08
 
 # The CLDICE bloom-rescue heuristic is superseded by the HABS scum exceptions.
 BLOOM_RESCUE_ENABLED = False
 
-# CI false-positive corrections, as published in NOAA TM NOS NCCOS 296
-# (Wynne et al. 2018/2021, doi:10.25923/606t-m243):
-#  - Clear-water correction (Section 3.1 and Appendix C2): CI set to non-detect
-#    where kd < 0.31 and kd > 0, rho865 is not above rho490/665/709, and the
-#    560 nm peak ss560 < 0.01.
-#  - Adjacency flag (Section 3.1 and Appendix B2): CI > 0 but MCI < 0 is a
-#    false positive from adjacency effects; the pixel is invalid for CI.
+# CI corrections and mask rules, NOAA TM NOS NCCOS 366 (2026), doi:10.25923/v03z-gc36.
+# TM 366 is the primary NOAA reference; NOAA TM 296 is superseded and no longer cited.
+#  - Clear water (Section 3.1 p. 17, Eq. 7 p. 22, Appendix C2 pp. 68-69): CI non-detect
+#    where kd < 0.31, rho865 is not above rho490/665/709, and ss560 < 0.01.
+#    Kd is invalid when either half of its formula is negative.
+#  - Invalid-Kd rule (Appendix C2 p. 69): CI non-detect where Kd is invalid and rho885 < 0.005.
+#  - Turbidity screen (Section 3.1 p. 17, Appendix D p. 69): CI non-detect where
+#    ss620 > 0 or rho560 < rho620.
+#  - Adjacency flag (Section 3.1 p. 17, Appendix B2 p. 62): CI > 0 with MCI < 0 is invalid for CI.
+#  - Mixed pixels (Appendix B2 p. 62, Section 4.4.3 p. 38, Section 4.4.6 p. 41):
+#    land/water-mixed, dry lake bed and snow/ice pixels are invalid (no valid data).
 CI_CLEAR_WATER_CORRECTION = True
 CI_CLEAR_WATER_KD_MAX = 0.31
+CI_INVALID_KD_RULE = True
+CI_INVALID_KD_RHOS885_MAX = 0.005
+CI_TURBIDITY_SCREEN = True
 CI_ADJACENCY_FLAG = True
+MIXED_PIXEL_MASKS = True
+# Dry-lake threshold on rho560. TM 366 code line (p. 62) uses 0.15; Eq. 20 (p. 41) prints 0.015.
+MIXED_DRY_LAKE_RHOS560_MIN = 0.15
+# Snow/ice needs the 510 nm band from L2Gen (TM 366 p. 62).
+MIXED_PIXEL_L2_PRODUCTS = ("rhos_510",) if MIXED_PIXEL_MASKS else ()

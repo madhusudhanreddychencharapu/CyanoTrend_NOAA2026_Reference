@@ -295,11 +295,14 @@ def run_l2gen(
         / f"{name}_L2GEN_{suffix}_{scope_tag}_{spectrum_tag}{suite_tag}.nc"
     )
     products, required = l2_products(mode, full_spectrum)
-    # Inputs for the HABS cloud test and the CI clear-water correction: rhos_443
-    # is required, cloud_albedo optional (cloud test falls back to rhos_865).
-    products = list(dict.fromkeys(products + list(_m_settings.HABS_CLOUD_L2_PRODUCTS)))
-    if _m_settings.CLOUD_MASK_METHOD.upper() == "HABS" or _m_settings.CI_CLEAR_WATER_CORRECTION:
-        required = set(required) | {"rhos_443"}
+    # Inputs are never optional and must be present in L2Gen output: rhos_443 and
+    # rhos_510 (also written to the NetCDF outputs), cloud_albedo for the HABS cloud test.
+    output_extra = [f"rhos_{w}" for w in _m_settings.OUTPUT_EXTRA_RHOS_WAVELENGTHS]
+    products = list(dict.fromkeys(products + output_extra + list(_m_settings.HABS_CLOUD_L2_PRODUCTS)
+                                  + list(_m_settings.MIXED_PIXEL_L2_PRODUCTS)))
+    required = set(required) | set(output_extra) | {"rhos_443"}
+    if _m_settings.CLOUD_MASK_METHOD.upper() == "HABS":
+        required = set(required) | {"cloud_albedo"}
     if output.exists():
         try:
             info = validate_l2_file(output, required)

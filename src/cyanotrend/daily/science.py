@@ -1,6 +1,6 @@
 """Daily science NetCDF: every layer of the single-scene science product, merged per solar date, on ISIN bins.
 
-One file per state and date, beside the lakes CSV: <date>_science.nc. It carries the nine rhos bands, the
+One file per state and date, beside the lakes CSV: <date>_science.nc. It carries the eleven rhos bands, the
 five indices (CI, CI_cyano, NDCI, MPH, FAI), the masks, DN and scenes_valid, so the lakes CSV columns can
 be rebuilt from it at any time (see reproduce.py).
 
@@ -32,7 +32,7 @@ from ..schema import NASA_DETECTION_COLUMN
 from . import grid as isin
 from .features import INDICES, BANDS, MASKS, FLAG_LAYER
 
-SCHEMA = "cyanotrend-daily-science-1"
+SCHEMA = "cyanotrend-daily-science-2"  # 2: eleven rhos bands (adds rhos_443, rhos_510)
 TILE = 128
 FILL = np.float32(-9999.0)
 MASK_ORDER = (["valid_water_mask"] + list(MASKS[:5]) + ["cloud_excluded_mask"] + list(MASKS[5:]))

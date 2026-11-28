@@ -13,8 +13,8 @@ and has the same area to within 0.002% between 80 S and 80 N.
 Within one scene, each native lake pixel is spread over its footprint (the
 parallelogram spanned by its neighbouring pixels) and shared among the bins it
 overlaps in proportion to the exact overlap area (no sampling points). A bin's value
-for each index is the area-weighted mean of the valid pixels overlapping it. The nine rhos bands are
-binned the same way (valid: primary valid water with all nine bands finite), and ten more native masks are
+for each index is the area-weighted mean of the valid pixels overlapping it. The eleven rhos bands are
+binned the same way (valid: primary valid water with all eleven bands finite), and ten more native masks are
 kept as "some overlapping pixel has the mask set" flags, so the daily stage can rebuild every layer of
 the single-scene science product.
 Pixels never decide a bin by their centre alone: a pixel and a bin are about
@@ -38,7 +38,7 @@ import numpy as np
 
 from .features import INDICES, FLAGS, BANDS, MASKS, NATIVE_BANDS, NATIVE_MASKS
 
-SCHEMA = "cyanotrend-isin-grid-2"  # 2: adds rhos bands and masks; schema-1 files are rebuilt from the native files
+SCHEMA = "cyanotrend-isin-grid-3"  # 3: eleven rhos bands (adds rhos_443, rhos_510); schema 1-2 files are rebuilt from the native files
 N_ROWS = 69120
 # Authalic radius of the WGS84 ellipsoid: a sphere with the same surface area, so bin areas are
 # true ground areas. Bin numbering depends only on angles, not on this radius (NASA quotes
@@ -613,7 +613,7 @@ def write_scene_grid(native_dir, scene, out_path=None, *, native_files=None):
         "value_definition": VALUE_DEFINITION,
         "valid_definition": "; ".join(sorted(valid_sources)) or VALID_DEFINITION,
         "method": "area: each pixel footprint is shared among the bins it overlaps in proportion to overlap area; bin value = area-weighted mean of the valid pixels, independently per index",
-        "bands_definition": "rhos_*: area-weighted mean over pixels that are primary valid water with all nine rhos bands finite; rhos_valid_area is their footprint area",
+        "bands_definition": "rhos_*: area-weighted mean over pixels that are primary valid water with all eleven rhos bands finite; rhos_valid_area is their footprint area",
         "masks_definition": "*_any: at least one overlapping native observation has the mask set (valid_water_mask is primary_retained_any)",
         "native_variables_missing": json.dumps(sorted(absent)),
         "cloud_diagnostic": "cloud_excluded_any: at least one overlapping native observation has cloud_excluded_mask=1; not a whole-bin cloud classification",

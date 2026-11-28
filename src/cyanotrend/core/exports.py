@@ -16,12 +16,13 @@ from scipy.spatial import cKDTree
 from shapely import contains_xy
 from .science import to_float
 from .hydrolakes import erode_lake_geometries
-from .settings import GLOBAL_ANALYSIS_RHOS_WAVELENGTHS, DEFAULT_SHORE_BUFFER_M
+from .settings import GLOBAL_ANALYSIS_RHOS_WAVELENGTHS, OUTPUT_EXTRA_RHOS_WAVELENGTHS, DEFAULT_SHORE_BUFFER_M
 
 from .settings import CI_DETECTION_LIMIT as CYAN_CI_DETECTION_LIMIT
 SCIENCE_EXPORT_DEFAULT_RESOLUTION_M = 300
-SCALAR_METRICS = ["CI", "CI_cyano", "NDCI", "MPH", "FAI"] + [f"rhos_{w}" for w in GLOBAL_ANALYSIS_RHOS_WAVELENGTHS]
-SCIENCE_EXPORT_VARIABLES = [f"rhos_{w}" for w in GLOBAL_ANALYSIS_RHOS_WAVELENGTHS] + ["CI", "CI_cyano", "NDCI", "MPH", "FAI"]
+_RHOS_OUTPUT_NAMES = [f"rhos_{w}" for w in (*OUTPUT_EXTRA_RHOS_WAVELENGTHS, *GLOBAL_ANALYSIS_RHOS_WAVELENGTHS)]
+SCALAR_METRICS = ["CI", "CI_cyano", "NDCI", "MPH", "FAI"] + _RHOS_OUTPUT_NAMES
+SCIENCE_EXPORT_VARIABLES = _RHOS_OUTPUT_NAMES + ["CI", "CI_cyano", "NDCI", "MPH", "FAI"]
 V267_GRID_METHOD = "epsg4326_same_lake_native_nearest_v2"
 V267_EXPORT_CHUNK = 128
 V267_NEAREST_RADIUS_M = 600.0

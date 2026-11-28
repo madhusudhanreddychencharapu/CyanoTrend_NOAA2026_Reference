@@ -1,80 +1,120 @@
-# Notebook parity contract
+# Science reference and parity status
 
-The user-supplied v2.6.8 notebook is authoritative. SHA256 and original final-share
-column order are in reference.json. Notebook cell indices are zero-based.
-No notebook is imported or executed at application runtime.
+## Current scientific reference
 
-Approved extension (2026-10-14): local detection now uses strictly CI > 0.0
-with existing spectral and QA conditions, replacing the reference threshold.
-NASA daily raw-DN whole-lake counts are added separately; see
-[NASA comparison](NASA_CYAN_COMPARISON.md). This changes the processing hash and
-the output contract; historical numerical parity evidence is not a new-run guarantee.
+NOAA TM NOS NCCOS 366 (2026), doi:10.25923/v03z-gc36, is the current science
+reference for this repository. It supersedes NOAA TM NOS NCCOS 296. Where the
+code and the reference differ, the reference is the target. Section and page
+numbers cited in the code are printed page numbers from TM 366.
 
-Effective source functions are copied into standalone Python modules:
+The earlier Colab/Python notebook (v2.6.8) was only the starting point for the
+pipeline. It is historical. It is not a target for new science decisions, and
+the code is not required to reproduce its numbers, hashes or deviations.
+Where the notebook and TM 366 disagree, TM 366 wins.
 
-- Cell 42: adaptive windows, margin 3 km, max 6, fraction threshold 0.35, and window IDs.
-- Cells 20/30/48: NDCI, CI/CIcyano, MPH/FAI and production bands.
-- Cells 44/57: polygon membership, native extraction and masks, float32 compact writer.
-- Cell 57: scene pixel loading with first-observation deduplication by Hylak_id and
-  latitude/longitude rounded to six decimals, and original configuration hash.
-- Cells 58/59: nominal 300 m EPSG:4326 same-lake nearest-native mapping and the
-  final ALL_INDEX_STATS statistics. These statistics use native observations,
-  never mapped raster values. Nearest source is selected before QA.
-- Cell 50: the scene must intersect the selected administrative polygon as well
-  as its candidate lake pool. Regional candidate counts are not whole-scene counts.
-- Cell 29: the USA lake universe uses full lake polygons intersecting the Census
-  USA geometry. WORLD retains the global universe. Area remains >=1.3 as requested.
+## Rules implemented from TM 366 (2026)
 
-notebook_function_contract.json contains normalized AST hashes independently
-extracted from the notebook. Tests compare imported source against these hashes;
-module qualifiers/docstrings are normalized, numerical operations are not.
-science_audit.json includes remaining operational/context differences.
+- Cloud mask v1.3 (Appendix B2, pp. 61-62): turbidity signal from the 442 nm
+  constants; cldtmp uses cloud_albedo, with rhos_865 only where cloud_albedo is
+  NaN; cldtmp is reduced by 3 x signal where the signal is positive; cloud if
+  cldtmp > 0.08; scum exceptions; glint cloud if rhos_865 - cloud_albedo > 0.25.
+  A negative cloud_albedo is kept as a value and is not replaced by rhos_865.
+- CI clear-water correction (Section 3.1 p. 17, Eq. 7 p. 22, Appendix C2
+  pp. 68-69): Kd < 0.31. Invalid Kd (rhos_885 < 0.005) is treated as non-detect.
+- Turbidity screen (Appendix D p. 69): ss620 > 0 or rhos_560 < rhos_620 makes
+  CI non-detect.
+- Adjacency flag (Section 3.2 and Appendix B2): CI > 0 and MCI < 0, with MCI
+  from Eq. 5.
+- Mixed-pixel masks (Appendix B2 p. 62): land/water, dry lake, and snow/ice.
+  Dry lake uses 0.15 for rhos_560 as the OLCI implementation, not the 0.015
+  printed in Eq. 20 (p. 41). Mixed pixels are invalid for all products
+  (Table 2 p. 34, "Invalid or mixed").
 
-## Final CSV
+## Inputs and outputs (L2Gen and NetCDF)
 
-Scene CSV, master and backup preserve the final notebook names/order, with
-NASA_CI_Cyano_detectable_cells inserted between ci_cyano_detection_pixels and
-CI_valid_pixels, followed by state_name, state_id, latitude, longitude.
-There are 51 columns. Detailed NASA measurements and traceability are retained
-in metadata JSON; the separate NASA comparison CSV is no longer packaged.
-The earlier compact_stats function remains unchanged for reference, but its
-per-window column names are not substituted into the final scene/master outputs.
-Coordinates appended to CSV are original HydroLAKES Pour_lat/Pour_long. Pixel
-coordinates remain in native NC. State matching uses those original lake points
-against ADM1 geometry; unmatched/ambiguous points remain blank, not nearest-state guesses.
+rhos_443 and rhos_510 are Sentinel-3 OLCI bands. They are required inputs for
+every L2Gen run, and their absence is an error, not a fallback. The pipeline
+does not skip the TM 366 tests or switch to another cloud method when they are
+missing. cloud_albedo is also required when CLOUD_MASK_METHOD is HABS.
 
-## Operational differences retained
+Both bands are written to:
 
-The November 12 daily extension is explicitly separate from native scene parity:
-daily grid placement now uses maximum overlapping values, then independent
-daily maxima for all five indices. Its 58-column CSV includes daily cloud
-diagnostics and a NASA count. See [daily columns](DAILY_COLUMNS.md) for populations
-and the distinction between all-valid and detectable-only CI-cyano statistics.
+- the per-scene lake-pixel compact NetCDF (after the nine analysis bands), and
+- the 300 m science share NetCDF.
 
-Independent process per scene; windows remain sequential within each scene.
-One staging download per scene, saved queue, three attempts, single master writer,
-previous-successful-master backup, locks/recovery and CLI telemetry remain.
-A separate process owns each export context, so no mutable notebook globals are
-shared across concurrent scenes. Output filenames/folder root, timestamps,
-operational checksums, and added state metadata cannot be byte-identical to Colab.
-Native outputs remain alongside the three-file published ZIP. Successful scratch is
-removed; failed scratch is retained. An empty native scene completes without a
-fabricated NetCDF/share ZIP, as the notebook's processing/share distinction requires.
+The nine analysis bands are unchanged: 490, 560, 620, 665, 681, 709, 754, 865
+and 885 (written as rhos_884 in L2Gen output).
 
-## Evidence and limits
+The merged daily product is not changed in this revision. It is built from the
+nine analysis bands. Adding rhos_443 and rhos_510 there would change the daily
+format and the "all nine bands valid" rule (daily/grid.py). This is an open
+decision (see below).
 
-Historically, the supplied Colab config hash 58f41b2c1318eaf1 was reproduced from USA,
-minimum area 1.3 and the old threshold; WORLD yielded 5cab52e25b49b846.
-The new zero threshold intentionally changes both hashes. The earlier final share writer reproduced all 41 numeric reference columns
-for all 791 shared lakes from the supplied native observations at rtol=1e-12,
-atol=1e-15; counts agree exactly. See supplied_scene_comparison.json.
-The 4,540 additional global lakes are all Canada-labelled in the supplied older
-standalone CSV; deduplicating observations does not remove these lake IDs.
+## Schema and configuration hash
 
-No fresh Linux L2Gen run has been executed. The supplied Colab share lacks its
-native window inputs/runtime package inventory. Source and downstream numerical
-agreement do not certify upstream OCSSW/ancillary/library equivalence. Keep real
-L1 identity, HydroLAKES geometry/order, loaded universe, windows, L2 parameters,
-binary/LUT/ancillary versions and package versions aligned for end-to-end validation.
-Dependencies remain version ranges because the historical Colab versions are unknown;
-no fabricated pins or automatic OCSSW upgrades were introduced.
+The compact-file schema is `global-efficient-v2.6.5` (`COMPACT_SCHEMA` in
+settings.py). It was bumped from v2.6.4 when rhos_443 and rhos_510 became output
+bands and the TM 366 rules were applied. The schema string is part of the
+processing configuration hash, so compact files written under v2.6.4 are not
+reused.
+
+The current hash for (min area 1.3, USA) is `672f84fd3512afd3`. The test
+`tests/test_source_contract.py::test_configuration_hash` pins it.
+
+## Notebook contract (historical)
+
+`docs/notebook_function_contract.json` holds, for each copied function, three
+kinds of entry:
+
+- `sha256`: a hash of the normalized AST of the function as it is now in this
+  repository. It changes whenever the function body changes.
+- `notebook_sha256`: a hash of the same function as written in the notebook
+  cell. It is recorded only for functions that deliberately differ from it.
+- `deviation`: a text note that explains the difference. These notes are
+  only in the JSON file.
+
+Under TM 366, several functions differ from the notebook on purpose
+(extract_lake_only_netcdf, the compact writer, and processing_config_hash).
+Their `sha256` values no longer match, and the deviation text still refers to
+TM 296. The contract test `test_notebook_function_bodies_remain_equivalent`
+therefore fails for those entries. This contract is not a requirement. It is
+kept only as a record of the notebook origin, and it will be updated or retired
+in a separate decision (see below).
+
+The AST hash depends on the Python version. Use Python 3.10 when checking the
+contract. The container runs 3.13, so its AST results are not reliable.
+
+## Open decisions
+
+1. Daily product: should rhos_443 and rhos_510 be added to the daily NetCDF and
+   CSV? This would change DAILY_COLUMNS.md (58 columns) and the "all nine bands
+   valid" rule. Not done.
+2. Notebook contract: update the three hashes and rewrite the TM 296 deviation
+   text, or mark the contract test historical and retire it. Not done.
+3. TM 296 wording: remove remaining TM 296 references in code and docs once
+   decision 2 is made.
+
+## Earlier notebook-era evidence (historical)
+
+The Colab configuration hash 58f41b2c1318eaf1 was reproduced for USA, minimum
+area 1.3 and the old threshold. The earlier final share writer reproduced 41
+numeric reference columns for 791 shared lakes at rtol=1e-12, atol=1e-15. The
+4,540 additional global lakes are Canada-labelled in the supplied older CSV.
+These results are kept as history. They do not certify the current TM 366
+pipeline.
+
+No fresh Linux L2Gen run has been checked against TM 366 with these changes.
+Keep L1 identity, HydroLAKES geometry and order, windows, L2 parameters,
+binary, LUT and ancillary versions, and package versions aligned for end-to-end
+validation. Dependencies remain version ranges. No pins or OCSSW upgrades were
+introduced.
+
+## Operational notes
+
+Independent process per scene; windows run sequentially within a scene. One
+staging download per scene, a saved queue, three attempts, a single master
+writer, a previous-successful-master backup, locks and recovery, and CLI
+telemetry are retained. A separate process owns each export context. Filenames,
+timestamps and checksums do not match any earlier export. Native outputs stay
+alongside the three-file published ZIP. An empty native scene completes without
+a fabricated NetCDF or share ZIP.

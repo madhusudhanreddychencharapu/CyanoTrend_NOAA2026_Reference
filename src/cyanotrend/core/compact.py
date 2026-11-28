@@ -51,7 +51,8 @@ def validate_compact_product(path, *, scene_id=None, config_hash=None):
                 "FAI",
             ]
             required += [
-                f"rhos_{w}" for w in _m_settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS
+                f"rhos_{w}" for w in (*_m_settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS,
+                                      *_m_settings.OUTPUT_EXTRA_RHOS_WAVELENGTHS)
             ]
             for name in required:
                 if name not in ds.variables or ds.variables[name].shape != (
@@ -117,9 +118,10 @@ def _membership_block(latitude, longitude, lakes: gpd.GeoDataFrame) -> np.ndarra
 def extract_lake_only_netcdf(l2_path: Path, scene: dict[str, Any], lakes: gpd.GeoDataFrame, output_path: Path, window=None, qa_flags: Iterable[str]=_m_settings.QA_EXCLUDE_FLAGS, land_adjacency_pixels: int=_m_settings.LAND_ADJACENCY_PIXELS, require_l2_nonland: bool=_m_settings.REQUIRE_L2_NONLAND, detection_limit: float=_m_settings.CI_DETECTION_LIMIT, ss681_max: float=0.0, ss665_min: float=0.0, bright_screen: bool=_m_settings.DEFAULT_BRIGHT_SCREEN, bright_rhos865: float=_m_settings.DEFAULT_BRIGHT_RHOS865, rows_per_block: int=_m_settings.ROW_BLOCK_SIZE, config_hash: str | None=None, shore_buffer_m: float=_m_settings.DEFAULT_SHORE_BUFFER_M) -> tuple[Path | None, dict[str, Any]]:
     """Persist HydroLAKES pixels with dual QA masks.
 
-    Cloud exclusion uses the NASA CyAN HABS cloud test (science.habs_cloud_mask)
-    when rhos_443 is in the L2 file; otherwise it falls back to the generic l2gen
-    CLDICE flag. CLDICE is always stored in cldice_mask as a diagnostic.
+    Cloud exclusion uses the TM 366 HABS cloud test (science.habs_cloud_mask) when
+    CLOUD_MASK_METHOD is HABS, and then rhos_443, cloud_albedo and rhos_510 must be in
+    the L2 file. The generic l2gen CLDICE flag is used only when CLOUD_MASK_METHOD is
+    CLDICE; it is never a fallback. CLDICE is always stored in cldice_mask as a diagnostic.
     """
     output_path = Path(output_path)
     analysis_lakes = _m_hydrolakes.erode_lake_geometries(lakes, float(shore_buffer_m)) if float(shore_buffer_m) > 0 else lakes
@@ -137,27 +139,29 @@ def extract_lake_only_netcdf(l2_path: Path, scene: dict[str, Any], lakes: gpd.Ge
         ndci_prefix = 'rhos' if _m_settings.NDCI_SOURCE.lower() == 'rhos' else 'Rrs'
         ndci_names = {665: _m_science.nearest_product(geo.variables, ndci_prefix, 665), 709: _m_science.nearest_product(geo.variables, ndci_prefix, 709)}
         shape_2d = nav.variables['latitude'].shape
-        try:
-            rhos443_name = _m_science.nearest_product(geo.variables, 'rhos', 443, tolerance_nm=5)
-        except KeyError:
-            rhos443_name = None
-        cloud_albedo_name = 'cloud_albedo' if 'cloud_albedo' in geo.variables else None
-        use_habs = _m_settings.CLOUD_MASK_METHOD.upper() == 'HABS' and rhos443_name is not None
-        if _m_settings.CLOUD_MASK_METHOD.upper() == 'HABS' and not use_habs:
-            print(f'WARNING: {Path(l2_path).name} has no rhos_443; HABS cloud test unavailable, falling back to CLDICE.')
-        habs_valid_min, habs_valid_max = _m_science.physical_valid_range(geo.variables[rhos_names[865]])
-        if use_habs:
-            cloud_mask_method = 'HABS (OCSSW get_cloudmask_meris)' + ('' if cloud_albedo_name else '; cloud_albedo absent, rhos_865 used')
-        else:
-            cloud_mask_method = 'CLDICE (l2gen generic flag)'
+        def required_band(wave, purpose):
+            # TM 366 inputs are never optional: a missing band is an error, not a fallback.
+            try:
+                return _m_science.nearest_product(geo.variables, 'rhos', wave, tolerance_nm=5)
+            except KeyError:
+                raise RuntimeError(f'{Path(l2_path).name} lacks rhos_{wave}, required for {purpose}') from None
+
+        use_habs = _m_settings.CLOUD_MASK_METHOD.upper() == 'HABS'
+        use_clear_water = bool(_m_settings.CI_CLEAR_WATER_CORRECTION)
+        use_mixed = bool(_m_settings.MIXED_PIXEL_MASKS)
+        # rhos_443 and rhos_510 are written to the outputs and used by the TM 366 tests.
+        rhos443_name = required_band(443, 'the lake-pixel output and the TM 366 tests')
+        rhos510_name = required_band(510, 'the lake-pixel output and the TM 366 snow/ice test')
+        cloud_albedo_name = 'cloud_albedo' if use_habs else None
+        if use_habs and 'cloud_albedo' not in geo.variables:
+            raise RuntimeError(f'{Path(l2_path).name} lacks cloud_albedo, required for the TM 366 cloud mask')
+        cloud_mask_method = 'HABS (OCSSW get_cloudmask_meris)' if use_habs else 'CLDICE (l2gen generic flag)'
         bloom_rescue_enabled = bool(_m_settings.BLOOM_RESCUE_ENABLED)
-        use_clear_water = bool(_m_settings.CI_CLEAR_WATER_CORRECTION) and rhos443_name is not None
         use_adjacency = bool(_m_settings.CI_ADJACENCY_FLAG)
-        if _m_settings.CI_CLEAR_WATER_CORRECTION and not use_clear_water:
-            print(f'WARNING: {Path(l2_path).name} has no rhos_443; CI clear-water correction skipped.')
-        ci_corrections = ', '.join([x for x, on in (('clear-water correction kd<' + str(_m_settings.CI_CLEAR_WATER_KD_MAX), use_clear_water), ('adjacency flag (CI>0 & MCI<0)', use_adjacency)) if on]) or 'none'
+        ci_corrections = ', '.join([x for x, on in (('clear-water correction kd<' + str(_m_settings.CI_CLEAR_WATER_KD_MAX) + ' with invalid-Kd rule (rho885<' + str(_m_settings.CI_INVALID_KD_RHOS885_MAX) + ')', use_clear_water), ('turbidity screen (ss620>0 or rho560<rho620)', bool(_m_settings.CI_TURBIDITY_SCREEN)), ('adjacency flag (CI>0 & MCI<0)', use_adjacency)) if on]) or 'none'
+        mixed_pixel_definition = ('land/water-mixed, dry lake (rho560>' + str(_m_settings.MIXED_DRY_LAKE_RHOS560_MIN) + ') and snow/ice (rho510 band) pixels invalid for all products (TM 366 Table 2 "Invalid or mixed")' if use_mixed else 'disabled')
         cloud_flag_label = 'HABS_CLOUD' if use_habs else 'CLDICE'
-        metadata = {'Conventions': 'CF-1.8 ACDD-1.3', 'title': 'Sentinel-3 OLCI derived lake-pixel point collection', 'schema': _m_settings.V264_SCHEMA, 'processing_config_hash': str(config_hash or ''), 'scene_id': str(scene.get('id', '')), 'scene_name': str(scene.get('name', '')), 'acquisition_start': str(scene.get('start', '')), 'acquisition_end': str(scene.get('end', '')), 'window_id': window_id(window), 'window_bbox': 'FULL' if window is None else ','.join(map(str, window)), 'source_l2': str(Path(l2_path).name), 'l2gen_version': _m_runtime.command_version(_m_settings.L2GEN_BIN), 'primary_qa_profile': _m_settings.DEFAULT_MASK_PROFILE, 'primary_hard_exclude_flags': ','.join(_m_settings.BLOOM_AWARE_HARD_FLAGS), 'cyan_strict_exclude_flags': f'LAND,{cloud_flag_label},HISATZEN,NAVFAIL_safety', 'cloud_mask_method': cloud_mask_method, 'cloud_mask_definition': 'cloud = (cloud_albedo, or rhos865 where invalid) - 3*max(0, (rhos620+rhos665+rhos681) - 3*rhos443 - (rhos754-rhos443)/(754-443)*(620+665+681-3*443)) > 0.08; un-flagged for scum when rhos560>rhos681 and NIR/red-edge exceeds blue or red; re-flagged when rhos665>0.1 and albedo>0.15; high glint (rhos865-cloud_albedo>0.25) flagged' if use_habs else 'l2gen CLDICE: cloud_albedo(865) > 0.027', 'cloud_mask_reference': 'NASA OCSSW libl1 cloud_flag.c get_cloudmask_meris; NOAA TM NOS NCCOS 296 Appendix B2 (doi:10.25923/606t-m243)', 'cldice_mask_semantics': 'generic l2gen CLDICE flag, diagnostic only' if use_habs else 'generic l2gen CLDICE flag, used for exclusion', 'conditional_cldice_bloom_recovery': int(bloom_rescue_enabled), 'bloom_rescue_definition': ('cloud AND NOT HISATZEN AND NOT NAVFAIL AND standard CIcyano spectral detection AND OLCI AFAI>0 AND rhos754>rhos490' if bloom_rescue_enabled else 'disabled: superseded by the HABS scum exceptions'), 'bloom_rescue_method_note': 'Conservative research implementation informed by the false-cloud recovery concept of Wang & Jiang 2025 (DOI 10.1016/j.jag.2025.104408); not an exact reproduction of NOAA MSL12 nAFAI/reflectance-ratio thresholds.', 'l2_flag_map_json': json.dumps({k: int(v) for k, v in flag_map.items()}, sort_keys=True), 'require_l2_nonland': 1, 'shore_buffer_m': float(shore_buffer_m), 'ci_detection_limit': float(detection_limit), 'ss681_max': float(ss681_max), 'ss665_min': float(ss665_min), 'non_lake_storage': 'omitted entirely; not dense NaN cells', 'masked_value_semantics': '_FillValue decodes as NaN', 'true_color_bands': 'rhos665,rhos560,rhos490', 'additional_indices': 'MPH, OLCI-adapted FAI/AFAI', 'l2gen_nominal_band_mapping': 'nominal 885 nm -> L2Gen rhos_884', 'ci_corrections': ci_corrections, 'ci_corrections_reference': 'NOAA TM NOS NCCOS 296 (Wynne et al. 2018/2021, doi:10.25923/606t-m243): Section 3.1, Appendix C2 (clear water), Appendix B2 (adjacency); detection limit = CyAN DN 1 (CyAN V6 release notes)', 'ci_clear_water_kd_max': float(_m_settings.CI_CLEAR_WATER_KD_MAX)}
+        metadata = {'Conventions': 'CF-1.8 ACDD-1.3', 'title': 'Sentinel-3 OLCI derived lake-pixel point collection', 'schema': _m_settings.COMPACT_SCHEMA, 'processing_config_hash': str(config_hash or ''), 'scene_id': str(scene.get('id', '')), 'scene_name': str(scene.get('name', '')), 'acquisition_start': str(scene.get('start', '')), 'acquisition_end': str(scene.get('end', '')), 'window_id': window_id(window), 'window_bbox': 'FULL' if window is None else ','.join(map(str, window)), 'source_l2': str(Path(l2_path).name), 'l2gen_version': _m_runtime.command_version(_m_settings.L2GEN_BIN), 'primary_qa_profile': _m_settings.DEFAULT_MASK_PROFILE, 'primary_hard_exclude_flags': ','.join(_m_settings.BLOOM_AWARE_HARD_FLAGS), 'cyan_strict_exclude_flags': f'LAND,{cloud_flag_label},HISATZEN,NAVFAIL_safety', 'cloud_mask_method': cloud_mask_method, 'cloud_mask_definition': 'NOAA TM 366 Cloud Mask v1.3: cldtmp = cloud_albedo (rho865 where cloud_albedo is NaN), minus 3*turbidity signal where that signal > 0 (442 constants); cloud if cldtmp > 0.08; not cloud for scum (rho754+rho709 > rho443+rho490 and cloud_albedo < 0.1; excess > 0.01 and cldtmp < 0.15; excess/cldtmp > 0.1); cloud if rho665 > 0.1 and cloud_albedo > 0.15; cloud if rho865 - cloud_albedo > 0.25 (glint)' if use_habs else 'l2gen CLDICE: cloud_albedo(865) > 0.027', 'cloud_mask_reference': 'NOAA TM NOS NCCOS 366 (2026), Appendix B2 pp. 61-62 (doi:10.25923/v03z-gc36)', 'cldice_mask_semantics': 'generic l2gen CLDICE flag, diagnostic only' if use_habs else 'generic l2gen CLDICE flag, used for exclusion', 'conditional_cldice_bloom_recovery': int(bloom_rescue_enabled), 'bloom_rescue_definition': ('cloud AND NOT HISATZEN AND NOT NAVFAIL AND standard CIcyano spectral detection AND OLCI AFAI>0 AND rhos754>rhos490' if bloom_rescue_enabled else 'disabled: superseded by the HABS scum exceptions'), 'bloom_rescue_method_note': 'Conservative research implementation informed by the false-cloud recovery concept of Wang & Jiang 2025 (DOI 10.1016/j.jag.2025.104408); not an exact reproduction of NOAA MSL12 nAFAI/reflectance-ratio thresholds.', 'l2_flag_map_json': json.dumps({k: int(v) for k, v in flag_map.items()}, sort_keys=True), 'require_l2_nonland': 1, 'shore_buffer_m': float(shore_buffer_m), 'ci_detection_limit': float(detection_limit), 'ss681_max': float(ss681_max), 'ss665_min': float(ss665_min), 'non_lake_storage': 'omitted entirely; not dense NaN cells', 'masked_value_semantics': '_FillValue decodes as NaN', 'true_color_bands': 'rhos665,rhos560,rhos490', 'additional_indices': 'MPH, OLCI-adapted FAI/AFAI', 'l2gen_nominal_band_mapping': 'nominal 885 nm -> L2Gen rhos_884', 'ci_corrections': ci_corrections, 'ci_corrections_reference': 'NOAA TM NOS NCCOS 366 (2026), doi:10.25923/v03z-gc36: Section 3.1 p. 17, Eq. 7 p. 22, Appendix C2 pp. 68-69 (clear water and invalid-Kd), Appendix D p. 69 (turbidity), Appendix B2 p. 62 (adjacency, mixed pixels); detection limit = NASA CyAN V6 DN 1', 'mixed_pixel_definition': mixed_pixel_definition, 'reference_document': 'NOAA TM NOS NCCOS 366 (2026), doi:10.25923/v03z-gc36', 'ci_clear_water_kd_max': float(_m_settings.CI_CLEAR_WATER_KD_MAX)}
         ds, out, tmp = _open_compact_writer_v264(output_path, metadata)
         nobs = 0
         missing_flags = [x for x in set(_m_settings.CYAN_STRICT_QA_FLAGS) if x not in flag_map]
@@ -181,13 +185,13 @@ def extract_lake_only_netcdf(l2_path: Path, scene: dict[str, Any], lakes: gpd.Ge
                 navfail = _m_science.flag_is_set(flags, flag_map, 'NAVFAIL')
                 base = inside & geolocated & ~land
                 arrays = {w: _m_science.to_float(geo.variables[rhos_names[w]][rs, :]) for w in _m_settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS}
-                if rhos443_name is not None:
-                    arrays_443 = _m_science.to_float(geo.variables[rhos443_name][rs, :])
+                arrays_443 = _m_science.to_float(geo.variables[rhos443_name][rs, :])
+                arrays_510 = _m_science.to_float(geo.variables[rhos510_name][rs, :])
                 if use_habs:
                     habs_rhos = dict(arrays)
                     habs_rhos[443] = arrays_443
                     cldalb = _m_science.to_float(geo.variables[cloud_albedo_name][rs, :]) if cloud_albedo_name else None
-                    cloud = _m_science.habs_cloud_mask(habs_rhos, cldalb, valid_min=habs_valid_min, valid_max=habs_valid_max)
+                    cloud = _m_science.habs_cloud_mask(habs_rhos, cldalb)
                 else:
                     cloud = cldice
                 family = _m_science.ci_family(arrays[620], arrays[665], arrays[681], arrays[709], wavelengths=tuple((actual_waves[w] for w in _m_settings.CORE_RHOS_WAVELENGTHS)), detection_limit=detection_limit, ss681_max=ss681_max, ss665_min=ss665_min)
@@ -198,6 +202,13 @@ def extract_lake_only_netcdf(l2_path: Path, scene: dict[str, Any], lakes: gpd.Ge
                 bloom_rescue = base & cloud & ~hisatzen & ~navfail & bloom_evidence & bloom_rescue_enabled
                 cyan_strict_valid = base & ~cloud & ~hisatzen & ~navfail
                 valid_water = base & ~hisatzen & ~navfail & ~cloud | bloom_rescue
+                mixed = np.zeros(base.shape, dtype=bool)
+                if use_mixed:
+                    # TM 366 Table 2: "Invalid or mixed" is a product-wide invalid flag.
+                    mixed_parts = _m_science.mixed_pixel_masks({**arrays, 443: arrays_443}, arrays_510)
+                    mixed = mixed_parts['land_water'] | mixed_parts['dry_lake'] | mixed_parts['snow_ice']
+                    valid_water &= ~mixed
+                    cyan_strict_valid &= ~mixed
                 cloud_excluded = base & cloud & ~bloom_rescue
                 if int(land_adjacency_pixels) > 0:
                     adjacent = binary_dilation(land, iterations=int(land_adjacency_pixels)) & ~land
@@ -219,8 +230,12 @@ def extract_lake_only_netcdf(l2_path: Path, scene: dict[str, Any], lakes: gpd.Ge
                     ci_adjacency = np.zeros(family['finite'].shape, dtype=bool)
                 # Adjacency = invalid for CI (no data); clear water = valid but non-detect.
                 ci_valid = valid_water & family['finite'] & ~ci_adjacency
-                candidate = ci_valid & family['ci_candidate'] & ~clear_water
-                detected = ci_valid & family['ci_detection'] & ~clear_water
+                if _m_settings.CI_TURBIDITY_SCREEN:
+                    turbid = family['finite'] & _m_science.turbidity_screen_mask(arrays)
+                else:
+                    turbid = np.zeros(family['finite'].shape, dtype=bool)
+                candidate = ci_valid & family['ci_candidate'] & ~clear_water & ~turbid
+                detected = ci_valid & family['ci_detection'] & ~clear_water & ~turbid
                 red = _m_science.to_float(geo.variables[ndci_names[665]][rs, :])
                 edge = _m_science.to_float(geo.variables[ndci_names[709]][rs, :])
                 ndci, ndci_finite = _m_science.ndci_index(red, edge)
@@ -243,6 +258,8 @@ def extract_lake_only_netcdf(l2_path: Path, scene: dict[str, Any], lakes: gpd.Ge
                 _append_float(out['longitude'], nobs, lon[rr, cc])
                 for w in _m_settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS:
                     _append_float(out[f'rhos_{w}'], nobs, arrays[w][rr, cc])
+                _append_float(out['rhos_443'], nobs, arrays_443[rr, cc])
+                _append_float(out['rhos_510'], nobs, arrays_510[rr, cc])
                 _append_float(out['SS_681'], nobs, np.where(ci_valid, family['SS_681'], np.nan)[rr, cc])
                 _append_float(out['SS_665'], nobs, np.where(ci_valid, family['SS_665'], np.nan)[rr, cc])
                 _append_float(out['CI'], nobs, np.where(candidate, family['CI'], np.nan)[rr, cc])
@@ -347,7 +364,8 @@ def _open_compact_writer_v264(path: Path, metadata: dict[str, Any]):
         )
     float_names = (
         ["latitude", "longitude"]
-        + [f"rhos_{w}" for w in _m_settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS]
+        + [f"rhos_{w}" for w in (*_m_settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS,
+                                 *_m_settings.OUTPUT_EXTRA_RHOS_WAVELENGTHS)]
         + ["SS_681", "SS_665", "CI", "CI_cyano", "NDCI", "MPH", "MPH_peak_nm", "FAI"]
     )
     for name in float_names:
@@ -363,7 +381,7 @@ def _open_compact_writer_v264(path: Path, metadata: dict[str, Any]):
         )
     out["latitude"].setncatts({"standard_name": "latitude", "units": "degrees_north"})
     out["longitude"].setncatts({"standard_name": "longitude", "units": "degrees_east"})
-    for w in _m_settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS:
+    for w in (*_m_settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS, *_m_settings.OUTPUT_EXTRA_RHOS_WAVELENGTHS):
         out[f"rhos_{w}"].setncatts(
             {
                 "long_name": f"Rayleigh-corrected OLCI reflectance near {w} nm",
@@ -382,11 +400,11 @@ def _open_compact_writer_v264(path: Path, metadata: dict[str, Any]):
     )
     out["ci_clear_water_mask"].setncattr(
         "long_name",
-        "valid water whose CI is set to non-detect by the NOAA clear-water correction (TM NOS NCCOS 296 App. C2)",
+        "valid water whose CI is set to non-detect by the NOAA clear-water correction (NOAA TM NOS NCCOS 366 App. C2)",
     )
     out["ci_adjacency_mask"].setncattr(
         "long_name",
-        "valid water invalid for CI by the NOAA adjacency flag CI>0 & MCI<0 (TM NOS NCCOS 296 App. B2)",
+        "valid water invalid for CI by the NOAA adjacency flag CI>0 & MCI<0 (NOAA TM NOS NCCOS 366 App. B2)",
     )
     out["MPH"].setncatts(
         {

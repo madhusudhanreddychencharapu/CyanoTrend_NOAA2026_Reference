@@ -362,7 +362,7 @@ Output Data Notebook Parity/daily/USA/Michigan/2024/08/14/
   2024-08-14_manifest.json
 ```
 
-`2024-08-14_science.nc` carries every layer of the single-scene science NetCDF (9 `rhos` bands, 5 indices, 12 masks,
+`2024-08-14_science.nc` carries every layer of the single-scene science NetCDF (11 `rhos` bands, 5 indices, 12 masks,
 `DN`, `scenes_valid`, lake IDs) with one cell per ISIN bin. `cyanotrend reproduce <that file>` rebuilds the lakes CSV
 columns from it and compares them with the CSV.
 

@@ -16,6 +16,11 @@ from .settings import (
     CI_CLEAR_WATER_CORRECTION,
     CI_CLEAR_WATER_KD_MAX,
     CI_DETECTION_LIMIT,
+    CI_INVALID_KD_RHOS885_MAX,
+    CI_INVALID_KD_RULE,
+    CI_TURBIDITY_SCREEN,
+    MIXED_DRY_LAKE_RHOS560_MIN,
+    MIXED_PIXEL_MASKS,
     CYAN_STRICT_QA_FLAGS,
     DEFAULT_BRIGHT_SCREEN,
     DEFAULT_MASK_PROFILE,
@@ -29,7 +34,7 @@ from .settings import (
     PROCESSING_STRATEGY,
     SAVE_FULL_REFLECTANCE_SPECTRA,
     TRUE_COLOR_RHOS_WAVELENGTHS,
-    V264_SCHEMA
+    COMPACT_SCHEMA
 )
 
 def processing_config_hash(min_area_km2: float, region: str = "WORLD") -> str:
@@ -57,7 +62,7 @@ def processing_config_hash(min_area_km2: float, region: str = "WORLD") -> str:
         "full_scene_fraction": float(FULL_SCENE_FRACTION_THRESHOLD),
         "min_lake_area_km2": float(min_area_km2),
         "region": str(region).upper(),
-        "schema": V264_SCHEMA,
+        "schema": COMPACT_SCHEMA,
         # NASA CyAN parity: radiometry (suite, gas) and cloud mask change outputs.
         "l2gen_suite": L2GEN_SUITE,
         "l2gen_gas_opt": "default",
@@ -67,5 +72,13 @@ def processing_config_hash(min_area_km2: float, region: str = "WORLD") -> str:
         "ci_clear_water_correction": bool(CI_CLEAR_WATER_CORRECTION),
         "ci_clear_water_kd_max": float(CI_CLEAR_WATER_KD_MAX),
         "ci_adjacency_flag": bool(CI_ADJACENCY_FLAG),
+        # NOAA TM 366 (2026) rules: invalid-Kd, turbidity screen, mixed pixels, cloud v1.3.
+        "reference_document": "NOAA TM NOS NCCOS 366 (2026)",
+        "cloud_mask_version": "TM366 Cloud Mask v1.3",
+        "ci_invalid_kd_rule": bool(CI_INVALID_KD_RULE),
+        "ci_invalid_kd_rhos885_max": float(CI_INVALID_KD_RHOS885_MAX),
+        "ci_turbidity_screen": bool(CI_TURBIDITY_SCREEN),
+        "mixed_pixel_masks": bool(MIXED_PIXEL_MASKS),
+        "mixed_dry_lake_rhos560_min": float(MIXED_DRY_LAKE_RHOS560_MIN),
     }
     return hashlib.sha1(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]

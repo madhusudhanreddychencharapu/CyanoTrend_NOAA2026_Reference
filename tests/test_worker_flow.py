@@ -36,7 +36,7 @@ def test_two_windows_use_one_download_and_one_scene_publication(tmp_path, monkey
             outputs.append(p)
             return p, {'synthetic': True}
         bounds = [(-86,39,-85,41),(-85,39,-84,41)]
-        with patch.dict('os.environ',{'CDSE_USERNAME':'test','CDSE_PASSWORD':'test'}), patch('cyanotrend.references.manifest',return_value={'reference_id':'ref'}), patch('cyanotrend.references.load_lakes',return_value=lakes), patch('cyanotrend.execution.configure'), patch('cyanotrend.core.staging.stage_scene_efficient',return_value=(None,tmp_path/'test.SEN3','synthetic')) as staging, patch('cyanotrend.core.staging.release_temporary_s3_credentials'), patch('cyanotrend.core.windows.plan_scene_windows',return_value=bounds), patch('cyanotrend.core.l2gen.run_l2gen',side_effect=l2gen) as run:
+        with patch.dict('os.environ',{'CDSE_USERNAME':'test','CDSE_PASSWORD':'test'}), patch('cyanotrend.references.manifest',return_value={'reference_id':'ref'}), patch('cyanotrend.references.load_lakes',return_value=lakes), patch('cyanotrend.execution.configure'), patch('cyanotrend.core.staging.stage_scene_efficient',return_value=(None,tmp_path/'test.SEN3','synthetic')) as staging, patch('cyanotrend.core.staging.release_temporary_s3_credentials'), patch('cyanotrend.core.windows.plan_scene_windows',return_value=bounds), patch('cyanotrend.core.settings.MIXED_PIXEL_MASKS',False), patch('cyanotrend.core.l2gen.run_l2gen',side_effect=l2gen) as run:
             process(ws,scene['id'],record['attempts'])
         assert staging.call_count == 1
         assert run.call_count == 2
@@ -58,3 +58,4 @@ def test_two_windows_use_one_download_and_one_scene_publication(tmp_path, monkey
         assert len(list(folder.glob('*_isin_grid.nc'))) == 1
     finally:
         fixture.tearDown()
+        fixture.doCleanups()

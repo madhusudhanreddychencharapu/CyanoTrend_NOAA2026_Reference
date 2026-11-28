@@ -26,9 +26,11 @@ EXTRA_MASKS = ("cyan_strict_valid_mask", "bloom_rescue_mask", "cldice_mask", "hi
 
 def test_band_names_follow_the_pipeline_wavelengths():
     from cyanotrend.core.settings import GLOBAL_ANALYSIS_RHOS_WAVELENGTHS as waves
-    assert tuple(int(native.split("_")[1]) for native in NATIVE_BANDS.values()) == tuple(waves)
+    from cyanotrend.core.settings import OUTPUT_EXTRA_RHOS_WAVELENGTHS as extra
+    assert tuple(int(native.split("_")[1]) for native in NATIVE_BANDS.values()) == tuple(sorted({*waves, *extra}))
     assert BANDS[-1] == "rhos_884" and NATIVE_BANDS["rhos_884"] == "rhos_885"  # the pipeline's own renaming
-    assert len(BANDS) == 9 and len(MASKS) == 10
+    assert "rhos_443" in BANDS and "rhos_510" in BANDS
+    assert len(BANDS) == 11 and len(MASKS) == 10
 
 
 @pytest.mark.parametrize("lat0, lon0", [(27.0, -84.0), (-33.0, 151.0), (64.0, 179.8), (-17.0, -179.9), (0.0, 10.0)])
@@ -122,7 +124,11 @@ def test_science_file_has_every_layer_exact_cells_and_reproduces_the_csv(workspa
         assert lake.sum() == int(rows[101]["Lake_cells"])
         assert (ds["lake_support_mask"][:][lake] == 1).all() and (ds["lake_support_mask"][:][~lake] <= 0).all()
         # rhos: highest valid pass per band (the cloud-only third pass is not valid), masks: set in any pass
-        assert np.allclose(ds["rhos_490"][:][lake], 0.02) and np.allclose(ds["rhos_884"][:][lake], 0.028)
+        # the fixture writes band k of pass i as (i+1)*0.01 + k*0.001; the best valid pass is i=1
+        expected = {out: 0.02 + list(NATIVE_BANDS).index(out) * 0.001 for out in NATIVE_BANDS}
+        assert np.allclose(ds["rhos_490"][:][lake], expected["rhos_490"])
+        assert np.allclose(ds["rhos_884"][:][lake], expected["rhos_884"])
+        assert np.allclose(ds["rhos_443"][:][lake], expected["rhos_443"])
         assert (ds["cldice_mask"][:][lake] == 1).all() and (ds["hisatzen_mask"][:][lake] == 0).all()
         assert (ds["cloud_excluded_mask"][:][lake] == 1).all() and (ds["valid_water_mask"][:][lake] == 1).all()
         assert (ds["native_source_match_mask"][:][lake] == 1).all() and (ds["footprint_area"][:][lake] > 0).all()
@@ -187,9 +193,11 @@ def test_native_files_without_the_new_layers_still_bin_and_are_listed(workspace)
     with netCDF4.Dataset(native / "grid.nc") as ds:
         import json
         missing = json.loads(ds.native_variables_missing)
-        assert "rhos_490" in missing and "navfail_mask" in missing
+        assert "rhos_490" in missing and "rhos_443" in missing and "navfail_mask" in missing
     data = g.read_scene_grid(native / "grid.nc")
-    assert np.isnan(data["bands"]["rhos_490"]).all() and not data["masks"]["navfail_mask"].any()
+    # All eleven bands must be finite, so one missing layer blanks every reflectance band for that scene.
+    assert np.isnan(data["bands"]["rhos_490"]).all() and np.isnan(data["bands"]["rhos_443"]).all()
+    assert not data["masks"]["navfail_mask"].any()
 
 
 def test_a_rewritten_state_folder_does_not_keep_an_old_science_file(tmp_path):

@@ -262,7 +262,7 @@ missing are listed under `waiting_lakes` in the manifest. Finish or retry those 
 for the same dates.
 
 **The science file `<date>_science.nc`** (one per state and date) holds every layer of the single-scene science
-NetCDF: the 9 `rhos` bands (`rhos_490` ... `rhos_884`), `CI`, `CI_cyano`, `NDCI`, `MPH`, `FAI`, all 12 masks
+NetCDF: the 11 `rhos` bands (`rhos_443`, `rhos_490` ... `rhos_884`), `CI`, `CI_cyano`, `NDCI`, `MPH`, `FAI`, all 12 masks
 (`valid_water_mask`, `cloud_excluded_mask`, `ci_valid_mask`, ...), `DN`, `scenes_valid`, `Hylak_id`,
 `lake_support_mask`, `native_source_match_mask` and `footprint_area`. There is no 300 m resampling: one cell is
 exactly one ISIN bin (about 290 m), and `row`, `col`, `bin`, `latitude` and `longitude` give that bin. Each pass is

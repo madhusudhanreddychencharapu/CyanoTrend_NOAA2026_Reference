@@ -5,6 +5,7 @@ See docs/SCIENCE_PARITY.md for the source audit and operational adaptations.
 
 from __future__ import annotations
 from typing import Any, Iterable
+import warnings
 import netCDF4
 import numpy as np
 from . import settings as _m_settings
@@ -172,61 +173,48 @@ def additional_olci_indices(
 def habs_cloud_mask(
     rhos: dict[int, np.ndarray],
     cloud_albedo: np.ndarray | None = None,
-    valid_min: float = -np.inf,
-    valid_max: float = np.inf,
     threshold: float = _m_settings.HABS_CLOUD_THRESHOLD,
 ) -> np.ndarray:
-    """NASA OCSSW HABS cloud test for MERIS/OLCI (libl1 cloud_flag.c, get_cloudmask_meris).
+    """Cloud mask v1.3 of NOAA TM NOS NCCOS 366 (2026), Appendix B2 pp. 61-62.
 
-    Used by NASA CyAN for CI products. The turbidity signal (red bands above a
-    443-754 nm baseline) is removed from the cloud albedo before a 0.08 threshold,
-    then scum/bloom pixels with a green peak are un-flagged, very bright red
-    targets are re-flagged, and high glint is flagged. Documented in NOAA TM NOS
-    NCCOS 296 (Wynne et al. 2018/2021), Appendix B2; the rho560 > rho681 condition
-    on the scum exceptions follows the OCSSW code rather than the memo.
+    Steps, as printed in TM 366 (cldalb = cloud_albedo, cldtmp = working albedo):
+      1. turbidity signal = (r620 + r665 + r681) - 3*r442
+                            - (r754 - r442)/(754 - 442) * (620 + 665 + 681 - 3*442)
+      2. cldtmp = cldalb, with rhos_865 where cldalb is NaN (only NaN is switched);
+         cldtmp = cldalb - 3*signal where signal > 0; cloud if cldtmp > 0.08
+      3. not cloud if (r754 + r709) > (r443 + r490) and cldalb < 0.1
+      4. not cloud if (r754 + r709) - (r665 + r681) > 0.01 and cldtmp < 0.15
+      5. not cloud if ((r754 + r709) - (r665 + r681)) / cldtmp > 0.1
+      6. cloud if r665 > 0.1 and cldalb > 0.15
+      7. cloud if r865 - cldalb > 0.25 (glint)
 
     rhos keys: 443, 490, 560, 620, 665, 681, 709, 754, 865 (Rayleigh-corrected).
-    cloud_albedo: L2Gen cloud_albedo (glint-corrected rhos at cloud_wave); where it
-    is missing, NaN or negative, rhos_865 is used, as in OCSSW.
-    valid_min/valid_max: rhos valid range (product.xml validMin/validMax).
+    The 442 constants in steps 1 and 5 are TM 366's; the array is the same OLCI
+    Oa3 band (442.5 nm) as rho443. A NaN cloud_albedo in steps 3, 6 and 7 stays NaN
+    and is never cloud by those tests. Production code always supplies cloud_albedo
+    (compact.py requires it); passing None is a direct-call convenience that behaves
+    as all-NaN.
     """
     r = {w: np.asarray(rhos[w], dtype=np.float32) for w in
          (443, 490, 560, 620, 665, 681, 709, 754, 865)}
     shape = r[865].shape
-    ca = (np.full(shape, np.nan, np.float32) if cloud_albedo is None
-          else np.asarray(cloud_albedo, dtype=np.float32))
-    le = {w: r[w] <= valid_max for w in r}
+    cldalb = (np.full(shape, np.nan, np.float32) if cloud_albedo is None
+              else np.asarray(cloud_albedo, dtype=np.float32))
     with np.errstate(invalid="ignore", divide="ignore"):
-        # OCSSW only evaluates pixels whose visible/red-edge rhos are non-negative.
-        evaluated = np.ones(shape, dtype=bool)
-        for w in (443, 560, 620, 665, 681, 709, 754):
-            evaluated &= r[w] >= 0.0
-        # Turbidity signal in water.
-        turb_ok = le[443] & le[665] & le[620] & le[681] & le[754]
-        ftemp = (r[620] + r[665] + r[681]) - 3.0 * r[443] - (r[754] - r[443]) / (
-            754.0 - 443.0
-        ) * (620.0 + 665.0 + 681.0 - 3.0 * 443.0)
-        ftemp = np.where(turb_ok, ftemp, 0.0)
-        # Switch to rhos_865 where cloud_albedo fails, then remove turbidity.
-        cld = np.where(ca >= 0.0, ca, r[865])
-        cld = np.where(ftemp > 0.0, cld - 3.0 * ftemp, cld)
-        cloud = cld > float(threshold)
-        # Scum: NIR/red-edge bright relative to blue or red, with a green peak.
-        green_peak = r[560] > r[681]
-        scum_ok = le[754] & le[709] & le[681] & le[560]
-        edge_nir = r[754] + r[709]
-        excess = edge_nir - (r[665] + r[681])
-        cloud &= ~(scum_ok & le[443] & le[490]
-                   & (edge_nir > r[443] + r[490]) & (cld < 0.1) & green_peak)
-        cloud &= ~(scum_ok & le[665] & (excess > 0.01) & (cld < 0.15) & green_peak)
-        cloud &= ~(scum_ok & le[665] & (excess / cld > 0.1) & green_peak)
-        # Very bright in the red is cloud regardless.
-        cloud |= le[665] & (r[665] > 0.1) & (cld > 0.15)
-        # High glint, or rhos_865 outside its valid range.
-        in_range = (r[865] >= valid_min) & (r[865] <= valid_max)
-        cloud |= in_range & ((r[865] - ca) > 0.25)
-        cloud |= ~in_range
-    return cloud & evaluated
+        signal = (r[620] + r[665] + r[681]) - 3.0 * r[443] - (r[754] - r[443]) / (
+            754.0 - 442.0
+        ) * (620.0 + 665.0 + 681.0 - 3.0 * 442.0)
+        cldtmp = np.where(np.isnan(cldalb), r[865], cldalb)
+        cldtmp = np.where(signal > 0.0, cldalb - 3.0 * signal, cldtmp)
+        cloud = cldtmp > float(threshold)
+        edge = r[754] + r[709]
+        excess = edge - (r[665] + r[681])
+        cloud &= ~((edge > r[443] + r[490]) & (cldalb < 0.1))
+        cloud &= ~((excess > 0.01) & (cldtmp < 0.15))
+        cloud &= ~((excess / cldtmp) > 0.1)
+        cloud |= (r[665] > 0.1) & (cldalb > 0.15)
+        cloud |= (r[865] - cldalb) > 0.25
+    return cloud
 
 
 def physical_valid_range(variable: netCDF4.Variable) -> tuple[float, float]:
@@ -244,51 +232,107 @@ def physical_valid_range(variable: netCDF4.Variable) -> tuple[float, float]:
 
 
 def kd_rhos(r442, r490, r_red_a, r_red_b, r865):
-    """MERIS/OLCI Kd proxy, NOAA TM NOS NCCOS 296 Eq. 13 (uncalibrated form).
+    """MERIS/OLCI Kd proxy, NOAA TM NOS NCCOS 366 (2026) Eq. 7 with Appendix C2 p. 68.
 
-    kd = 0.7 * ((r620 + r665)/2 - r865) / ((r442 + r490)/2 - r865)
+    kd = 0.7 * ((red_a + red_b)/2 - r865) / ((r442 + r490)/2 - r865)
+    Kd is invalid (NaN) when either half is negative ("over-corrected").
     """
     blue = (np.asarray(r442, dtype=float) + np.asarray(r490, dtype=float)) / 2.0
     red = (np.asarray(r_red_a, dtype=float) + np.asarray(r_red_b, dtype=float)) / 2.0
     r865 = np.asarray(r865, dtype=float)
     with np.errstate(invalid="ignore", divide="ignore"):
-        return 0.7 * ((red - r865) / (blue - r865))
+        kd = 0.7 * ((red - r865) / (blue - r865))
+        over_corrected = ((red - r865) < 0.0) | ((blue - r865) < 0.0)
+        return np.where(over_corrected, np.nan, kd)
 
 
 def clear_water_mask(
     rhos: dict[int, np.ndarray], kd_max: float = _m_settings.CI_CLEAR_WATER_KD_MAX
 ) -> np.ndarray:
-    """Pixels whose CI must be set to non-detect (clear water, no algae).
+    """Pixels whose CI must be set to non-detect because they are clear water.
 
-    NOAA TM NOS NCCOS 296, Section 3.1 ("False-positive CI's can occur in clear
-    water ... classified as non-detect") and Appendix C2 (MERIS/OLCI clear water
-    correction):
-      kd     = Eq. 13 Kd; kd_709 uses rho709 in place of rho620 and rho665 and
-               replaces kd where larger ("709 switching modification for scum")
+    NOAA TM NOS NCCOS 366 (2026): Section 3.1 p. 17, Eq. 7 p. 22, Appendix C2 pp. 68-69.
+      kd     = Eq. 7 Kd (invalid when a half is negative); kd_709 uses rho620 and
+               rho709 for the red part and replaces kd where it is larger
       ss560  = r560 - r442 + (r442 - r620) * (560 - 442) / (620 - 442)
-      clear  = kd < 0.31 & kd > 0
-               & (r865 <= r490 | r865 <= r665 | r865 <= r709) & ss560 < 0.01
-    rhos keys: 443 (OLCI Oa3, 442.5 nm), 490, 560, 620, 665, 709, 865.
+      clear  = kd < 0.31 & (r865 <= r490 | r865 <= r665 | r865 <= r709) & ss560 < 0.01
+      invalid-Kd rule: kd invalid and rho885 < 0.005 -> clear water (Appendix C2 p. 69)
+    rhos keys: 443 (OLCI Oa3, 442.5 nm), 490, 560, 620, 665, 709, 865, 885.
     """
-    r = {w: np.asarray(rhos[w], dtype=float) for w in (443, 490, 560, 620, 665, 709, 865)}
+    r = {w: np.asarray(rhos[w], dtype=float)
+         for w in (443, 490, 560, 620, 665, 709, 865, 885)}
     kd = kd_rhos(r[443], r[490], r[620], r[665], r[865])
-    kd_709 = kd_rhos(r[443], r[490], r[709], r[709], r[865])
+    kd_709 = kd_rhos(r[443], r[490], r[620], r[709], r[865])
     with np.errstate(invalid="ignore"):
         kd = np.where(kd_709 > kd, kd_709, kd)
         ss560 = r[560] - r[443] + (r[443] - r[620]) * (560.0 - 442.0) / (620.0 - 442.0)
         nir_not_brightest = (r[865] <= r[490]) | (r[865] <= r[665]) | (r[865] <= r[709])
-        return (kd < float(kd_max)) & (kd > 0.0) & nir_not_brightest & (ss560 < 0.01)
+        clear = (kd < float(kd_max)) & nir_not_brightest & (ss560 < 0.01)
+        invalid_kd_dark = np.isnan(kd) & (r[885] < float(_m_settings.CI_INVALID_KD_RHOS885_MAX))
+        return clear | invalid_kd_dark
+
+
+def turbidity_screen_mask(rhos: dict[int, np.ndarray]) -> np.ndarray:
+    """Highly turbid water screen, NOAA TM NOS NCCOS 366 (2026) Section 3.1 p. 17
+    and Appendix D p. 69 (OLCI/MERIS turbidity correction).
+
+    ss620 = r620 - r560 + (r560 - r665) * (620 - 560) / (665 - 560)
+    CI is set to non-detect where ss620 > 0 or r560 < r620.
+    """
+    r560 = np.asarray(rhos[560], dtype=float)
+    r620 = np.asarray(rhos[620], dtype=float)
+    r665 = np.asarray(rhos[665], dtype=float)
+    with np.errstate(invalid="ignore"):
+        ss620 = r620 - r560 + (r560 - r665) * (620.0 - 560.0) / (665.0 - 560.0)
+        return (ss620 > 0.0) | (r560 < r620)
+
+
+def mixed_pixel_masks(
+    rhos: dict[int, np.ndarray],
+    rhos_510: np.ndarray,
+    dry_lake_rhos560_min: float = _m_settings.MIXED_DRY_LAKE_RHOS560_MIN,
+) -> dict[str, np.ndarray]:
+    """Land/water-mixed, dry lake bed and snow/ice pixels, NOAA TM NOS NCCOS 366 (2026):
+    Appendix B2 p. 62 (Mixed Pixel Mask v1.1, dry lake, snow/ice), Eq. 27 p. 38 (MDSI),
+    Section 4.4.6 p. 41. Appendix B2 is the OLCI implementation the TM names for
+    sensor-specific tests, so its dry-lake threshold (0.15) is used, not Eq. 20 (0.015).
+      land_water = r885 > r620 & r885 > r709 & r885 > r754 & r885 > 0.01
+      dry_lake   = r620 > r560 & r560 > dry_lake_rhos560_min & r885 > 0.15
+      snow_ice   = mdsi > 0.01 & r885 > 0.15 & cv < 0.1
+                   mdsi = (r865 - r885)/(r865 + r885)
+                   cv   = nanstd/nanmean over r443, r490, r510, r560, r620, r665, r681
+    rhos_510 is required: the TM snow/ice test includes it and the TM gives no fallback.
+    rhos keys: 443, 490, 560, 620, 665, 681, 709, 754, 865, 885.
+    """
+    if rhos_510 is None:
+        raise ValueError("rhos_510 is required for the TM 366 snow/ice mixed-pixel test")
+    r = {w: np.asarray(rhos[w], dtype=float)
+         for w in (443, 490, 560, 620, 665, 681, 709, 754, 865, 885)}
+    with np.errstate(invalid="ignore", divide="ignore"):
+        land_water = ((r[885] > r[620]) & (r[885] > r[709]) & (r[885] > r[754])
+                      & (r[885] > 0.01))
+        dry_lake = ((r[620] > r[560]) & (r[560] > float(dry_lake_rhos560_min))
+                    & (r[885] > 0.15))
+    visible = np.stack([r[443], r[490], np.asarray(rhos_510, dtype=float),
+                        r[560], r[620], r[665], r[681]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            cv = np.nanstd(visible, axis=0) / np.nanmean(visible, axis=0)
+            mdsi = (r[865] - r[885]) / (r[865] + r[885])
+            snow_ice = (mdsi > 0.01) & (r[885] > 0.15) & (cv < 0.1)
+    return {"land_water": land_water, "dry_lake": dry_lake, "snow_ice": snow_ice}
 
 
 def mci_index(r681, r709, r754) -> np.ndarray:
-    """Maximum Chlorophyll Index, NOAA TM NOS NCCOS 296 Eq. 9 (Gower et al. 1999):
-    height of rho709 above the 681-754 nm baseline."""
+    """Maximum Chlorophyll Index, NOAA TM NOS NCCOS 366 (2026) Section 3.2, Eq. 5
+    (Gower et al. 1999): height of rho709 above the 681-754 nm baseline."""
     r681, r709, r754 = (np.asarray(a, dtype=float) for a in (r681, r709, r754))
     return r709 - r681 - (r754 - r681) * (709.0 - 681.0) / (754.0 - 681.0)
 
 
 def ci_adjacency_mask(ss681: np.ndarray, clear_water: np.ndarray, mci: np.ndarray) -> np.ndarray:
-    """NOAA TM NOS NCCOS 296 Section 3.1 / Appendix B2 adjacency flag:
+    """NOAA TM NOS NCCOS 366 (2026) Section 3.2 / Appendix B2 adjacency flag:
     CI (after the clear-water correction) > 0 while MCI < 0."""
     with np.errstate(invalid="ignore"):
         ci = np.where(clear_water, 0.0, -np.asarray(ss681, dtype=float))

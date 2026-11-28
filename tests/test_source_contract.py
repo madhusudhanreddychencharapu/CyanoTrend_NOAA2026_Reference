@@ -39,8 +39,16 @@ def test_configuration_hash():
     # gas_opt=15). The NASA CyAN parity settings (suite, HABS cloud mask, NOAA
     # clear-water correction and adjacency flag) must hash differently so
     # compact files from the old configuration are never reused.
+    # 'c516ccf788c0795a' was the pre-TM 366 pin (repo HEAD 173594165b87). Seven
+    # payload keys were added for NOAA TM 366 (2026): reference_document,
+    # cloud_mask_version, ci_invalid_kd_rule, ci_invalid_kd_rhos885_max,
+    # ci_turbidity_screen, mixed_pixel_masks and mixed_dry_lake_rhos560_min.
+    # The hash changes on purpose so compact files built with the older
+    # science rules are not reused. COMPACT_SCHEMA was bumped to
+    # global-efficient-v2.6.5 when rhos_443 and rhos_510 became output bands,
+    # so the pin moved from 'f1dbef72f43c3ab6' to '672f84fd3512afd3'.
     colab = '58f41b2c1318eaf1'
     current = processing_config_hash(1.3, 'USA')
-    assert current == 'c516ccf788c0795a'
+    assert current == '672f84fd3512afd3'
     assert current != colab
     assert processing_config_hash(1.3, 'WORLD') != current

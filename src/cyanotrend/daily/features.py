@@ -9,10 +9,11 @@ INDICES = ("CI", "CI_cyano", "NDCI", "MPH", "FAI")
 FLAGS = ("primary_retained", "cloud_excluded")
 
 # Daily science NetCDF: the layers of the single-scene science product, carried on ISIN bins.
-# Reflectance bands. The native compact files call the 885 nm band rhos_885; the science product
-# (and L2Gen) call it rhos_884. Wavelengths = core.settings.GLOBAL_ANALYSIS_RHOS_WAVELENGTHS
-# (a test keeps the two in step).
-_RHOS_NM = (490, 560, 620, 665, 681, 709, 754, 865, 885)
+# Reflectance bands (eleven). The native compact files call the 885 nm band rhos_885; the science product
+# (and L2Gen) call it rhos_884. Wavelengths = core.settings GLOBAL_ANALYSIS_RHOS_WAVELENGTHS plus
+# OUTPUT_EXTRA_RHOS_WAVELENGTHS (443 and 510 nm, used by the NOAA TM 366 tests); a test keeps them in step.
+# All eleven must be finite for a pixel to count toward the daily reflectance bands (see grid.py).
+_RHOS_NM = (443, 490, 510, 560, 620, 665, 681, 709, 754, 865, 885)
 NATIVE_BANDS = {f"rhos_{884 if nm == 885 else nm}": f"rhos_{nm}" for nm in _RHOS_NM}
 BANDS = tuple(NATIVE_BANDS)
 # Masks kept per bin as "at least one overlapping native pixel has the mask set".
