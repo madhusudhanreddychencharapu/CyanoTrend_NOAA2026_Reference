@@ -1,9 +1,11 @@
 # Daily lake CSV: independent maximum indices
 
 This contract applies to date-named lake CSVs, `master_merged_daily.csv`, and its
-backup. Columns 1–16 retain their names, order and metadata roles. Column 10,
-`within_pass_method`, now records the `area` method (area-weighted binning).
-There are 58 columns. Native scene formulas, masks and statistics are unchanged.
+backup. The CSV has 55 columns and holds complete lakes only: `day_status` and
+`within_pass_method` were removed from it. Lakes with a failed scene (`partial`) are
+listed in the folder manifest (`partial_lakes`) and are not written to the CSV, the
+science file or the master. The area-weighted binning method is recorded in the
+manifest and science file. Native scene formulas, masks and statistics are unchanged.
 
 ## Calculation order
 
@@ -31,17 +33,17 @@ longitude / 15 hours. The earlier within-scene maximum and nearest-pixel rules w
 
 | Positions | Fields, in order |
 | --- | --- |
-| 1–16 | `date_solar`, `Hylak_id`, `Lake_name`, `Lake_area_km2`, `states`, `state_ids`, `latitude`, `longitude`, `day_status`, `within_pass_method`, `satellites`, `scenes_used`, `scene_ids`, `scene_names`, `failed_or_unavailable_scenes`, `Lake_cells` |
-| 17 | `primary_retained_cells` |
-| 18–20 | `Cloud_excluded_any_scene_cells`, `Cloud_excluded_with_valid_daily_CI_cells`, `Cloud_excluded_without_valid_daily_CI_cells` |
-| 21–22 | `ci_input_valid_cells`, `ci_candidate_cells` |
-| 23–27 | `CI_cyano_detectable_cells`, `Non_detectable_cells`, `No_valid_data_cells`, `Cells_valid_in_two_or_more_scenes`, `NASA_CI_Cyano_detectable_cells` |
-| 28–33 | `CI_valid_cells`, `CI_mean`, `CI_median`, `CI_p10`, `CI_p90`, `CI_max` |
-| 34–39 | `CI_cyano_valid_cells`, `CI_cyano_mean`, `CI_cyano_median`, `CI_cyano_p10`, `CI_cyano_p90`, `CI_cyano_max` |
-| 40 | `CI_cyano_mean_detectable` |
-| 41–46 | `NDCI_valid_cells`, `NDCI_mean`, `NDCI_median`, `NDCI_p10`, `NDCI_p90`, `NDCI_max` |
-| 47–52 | `MPH_valid_cells`, `MPH_mean`, `MPH_median`, `MPH_p10`, `MPH_p90`, `MPH_max` |
-| 53–58 | `FAI_valid_cells`, `FAI_mean`, `FAI_median`, `FAI_p10`, `FAI_p90`, `FAI_max` |
+| 1–14 | `date_solar`, `Hylak_id`, `Lake_name`, `Lake_area_km2`, `states`, `state_ids`, `latitude`, `longitude`, `satellites`, `scenes_used`, `scene_ids`, `scene_names`, `failed_or_unavailable_scenes`, `Lake_cells` |
+| 15 | `primary_retained_cells` |
+| 16–18 | `Cloud_excluded_any_scene_cells`, `Cloud_excluded_with_valid_daily_CI_cells`, `Cloud_excluded_without_valid_daily_CI_cells` |
+| 19–20 | `ci_input_valid_cells`, `ci_candidate_cells` |
+| 21–25 | `CI_cyano_detectable_cells`, `Non_detectable_cells`, `No_valid_data_cells`, `Cells_valid_in_two_or_more_scenes`, `NASA_CI_Cyano_detectable_cells` |
+| 26–30 | `CI_mean`, `CI_median`, `CI_p10`, `CI_p90`, `CI_max` |
+| 31–36 | `CI_cyano_valid_cells`, `CI_cyano_mean`, `CI_cyano_median`, `CI_cyano_p10`, `CI_cyano_p90`, `CI_cyano_max` |
+| 37 | `CI_cyano_mean_detectable` |
+| 38–43 | `NDCI_valid_cells`, `NDCI_mean`, `NDCI_median`, `NDCI_p10`, `NDCI_p90`, `NDCI_max` |
+| 44–49 | `MPH_valid_cells`, `MPH_mean`, `MPH_median`, `MPH_p10`, `MPH_p90`, `MPH_max` |
+| 50–55 | `FAI_valid_cells`, `FAI_mean`, `FAI_median`, `FAI_p10`, `FAI_p90`, `FAI_max` |
 
 `native_lake_pixels` is intentionally omitted. Generic CLDICE sensitivity counts,
 bloom-rescue counts and their ratio are not copied into the daily CSV. The
@@ -53,7 +55,7 @@ approved cloud diagnostics replace that group.
   `valid_water_mask`. It need not have valid inputs for every index.
 - `ci_input_valid_cells`: at least one valid CI-input observation, using the
   existing `ci_valid_mask` path. This includes valid non-detections.
-- `ci_candidate_cells` and `CI_valid_cells`: bins with a finite CI candidate value.
+- `ci_candidate_cells`: bins with a finite CI candidate value. No separate `CI_valid_cells` column is written; it was the same count.
 - `CI_cyano_valid_cells` and its ordinary statistics include all valid daily
   CI-cyano values, including valid non-detections. The existing daily value rule
   uses CI when finite and SS665 is positive, otherwise zero for CI-valid water.
@@ -96,7 +98,7 @@ labelled date-wide, while per-lake results are filtered to that state's lakes.
 
 ## Science NetCDF and rebuilding the columns
 
-`<date>_science.nc` (see `daily/science.py`) carries the layers behind these columns, one cell per ISIN bin on lake
+`<date>_<State>_<Country>_science.nc` (inside `<date>_<State>_<Country>_daily.zip`, see `daily/science.py`) carries the layers behind these columns, one cell per ISIN bin on lake
 cells, so every count and statistic can be rebuilt from it at any time: `python -m cyanotrend reproduce <file>`.
 
 | CSV column | From the science file |
@@ -106,7 +108,7 @@ cells, so every count and statistic can be rebuilt from it at any time: `python 
 | `Cloud_excluded_any_scene_cells` | `cloud_excluded_mask` = 1 |
 | `Cloud_excluded_with/without_valid_daily_CI_cells` | the same, split by `DN` != 255 / = 255 |
 | `ci_input_valid_cells` | `DN` != 255 |
-| `ci_candidate_cells`, `CI_valid_cells` | `CI` has a value |
+| `ci_candidate_cells` | `CI` has a value |
 | `CI_cyano_detectable_cells` | `DN` != 255 and `CI_cyano` >= the file's `CI_cyano_detection_limit` |
 | `Non_detectable_cells` | `DN` != 255 and below the limit |
 | `No_valid_data_cells` | `DN` = 255 |

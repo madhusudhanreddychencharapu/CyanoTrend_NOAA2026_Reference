@@ -1,4 +1,4 @@
-"""Rebuild a day's lakes CSV columns from its <date>_science.nc and compare them with the CSV.
+"""Rebuild a day's lakes CSV columns from the science file in its <date>_<State>_<Country>_daily.zip and compare them with the CSV in the same zip.
 
 Only the science file's layers are used (Hylak_id, DN, CI, CI_cyano, NDCI, MPH, FAI, valid_water_mask,
 cloud_excluded_mask, scenes_valid, the lake table and the stored detection limit). Nothing is recomputed from
@@ -8,13 +8,15 @@ lines, so a large state does not need much memory.
 from __future__ import annotations
 
 import csv
+import io
 import math
 from pathlib import Path
+import tempfile
 
 import numpy as np
 
 from ..schema import NASA_DETECTION_COLUMN
-from .features import INDICES, summary
+from .features import INDICES, OMITTED_INDEX_STATS, summary
 
 BLOCK = 256
 FILL = -9999.0
@@ -33,7 +35,6 @@ def rebuild(science_path):
         limit = float(ds.getncattr("CI_cyano_detection_limit"))
         ids = np.asarray(ds.variables["lake_Hylak_id"][:], dtype=np.int64)
         nasa = np.asarray(ds.variables[f"lake_{NASA_DETECTION_COLUMN}"][:], dtype=np.int64)
-        status = np.asarray(ds.variables["lake_day_status"][:], dtype=np.int64)
         order = np.argsort(ids)
         sorted_ids = ids[order]
         n = ids.size
@@ -87,11 +88,11 @@ def rebuild(science_path):
         for index in INDICES:
             joined = np.concatenate(values[index][k]) if values[index][k] else np.zeros(0)
             for stat, v in summary(joined).items():
-                row[f"{index}_{stat}"] = v
+                if (index, stat) not in OMITTED_INDEX_STATS:
+                    row[f"{index}_{stat}"] = v
         det = np.concatenate(detected_values[k]) if detected_values[k] else np.zeros(0)
         row["CI_cyano_mean_detectable"] = float(det.mean()) if det.size else ""
         row[NASA_DETECTION_COLUMN] = "" if nasa[k] < 0 else int(nasa[k])
-        row["day_status"] = "complete" if status[k] == 0 else "partial"
         result[int(ids[k])] = row
     return result
 
@@ -102,21 +103,19 @@ def _same(expected, found):
     return math.isclose(float(expected), float(found), rel_tol=1e-9, abs_tol=1e-12)
 
 
-def reproduce(science_path, csv_path=None):
-    """Compare the rebuilt columns with the lakes CSV beside the science file. Never writes anything."""
-    science_path = Path(science_path)
-    if not science_path.is_file():
-        raise ValueError(f"Science file not found: {science_path}")
-    if csv_path is None:
-        if not science_path.name.endswith("_science.nc"):
-            raise ValueError("Give the lakes CSV with --csv, or use a file named <date>_science.nc")
-        csv_path = science_path.with_name(science_path.name[: -len("_science.nc")] + "_lakes.csv")
-    csv_path = Path(csv_path)
-    if not csv_path.is_file():
-        raise ValueError(f"Lakes CSV not found: {csv_path}")
-    rebuilt = rebuild(science_path)
-    with csv_path.open(newline="") as f:
-        table = {int(r["Hylak_id"]): r for r in csv.DictReader(f)}
+def reproduce(bundle_path):
+    """Compare the rebuilt columns with the lakes CSV inside a daily bundle. Never writes anything."""
+    from .publication import BUNDLE_SUFFIX, extract_bundle_member, read_bundle_text
+    bundle_path = Path(bundle_path)
+    if not bundle_path.is_file():
+        raise ValueError(f"Daily bundle not found: {bundle_path}")
+    if not bundle_path.name.endswith(BUNDLE_SUFFIX):
+        raise ValueError("Give the daily bundle named <date>_<State>_<Country>_daily.zip")
+    lakes_text = read_bundle_text(bundle_path, "_lakes.csv")
+    with tempfile.TemporaryDirectory() as scratch:  # netCDF4 needs the science file on disk
+        science_path = extract_bundle_member(bundle_path, "_science.nc", Path(scratch))
+        rebuilt = rebuild(science_path)
+    table = {int(r["Hylak_id"]): r for r in csv.DictReader(io.StringIO(lakes_text))}
     mismatches, checked = [], 0
     for lake in sorted(set(rebuilt) | set(table)):
         if lake not in table:
@@ -126,13 +125,10 @@ def reproduce(science_path, csv_path=None):
             mismatches.append(f"Hylak_id {lake}: in the CSV but not in the science file")
             continue
         for column, value in rebuilt[lake].items():
-            if column == "day_status":
-                same = table[lake][column] == value
-            else:
-                same = _same(value, table[lake][column])
+            same = _same(value, table[lake][column])
             checked += 1
             if not same:
                 mismatches.append(f"Hylak_id {lake} {column}: science file gives {value!r}, CSV has {table[lake][column]!r}")
-    return {"ok": not mismatches, "science_file": str(science_path), "csv_file": str(csv_path),
+    return {"ok": not mismatches, "bundle_file": str(bundle_path),
             "lakes": len(rebuilt), "values_compared": checked, "mismatches": mismatches[:50],
             "mismatch_count": len(mismatches)}

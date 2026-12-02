@@ -6,6 +6,8 @@ Binning of pixels into ISIN bins lives in grid.py.
 import numpy as np
 
 INDICES = ("CI", "CI_cyano", "NDCI", "MPH", "FAI")
+# Index statistics that are not written: CI_valid_cells equals ci_candidate_cells.
+OMITTED_INDEX_STATS = {("CI", "valid_cells")}
 FLAGS = ("primary_retained", "cloud_excluded")
 
 # Daily science NetCDF: the layers of the single-scene science product, carried on ISIN bins.

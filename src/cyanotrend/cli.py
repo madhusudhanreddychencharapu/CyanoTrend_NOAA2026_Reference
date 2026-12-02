@@ -31,7 +31,7 @@ def parser():
     )
     p.add_argument(
         "--output",
-        default="Output Data",
+        default="outputdata",
         help="Final ZIPs, master CSVs, plans and operational ledger",
     )
     p.add_argument(
@@ -41,7 +41,7 @@ def parser():
     )
     p.add_argument(
         "--scratch",
-        default=".scratch",
+        default="scratch",
         help="Temporary scene data; successful scratch removed, failed scratch retained as in notebook",
     )
     p.add_argument(
@@ -185,11 +185,10 @@ def parser():
     )
     q = sub.add_parser(
         "reproduce",
-        help="Rebuild a day's lakes CSV columns from its <date>_science.nc and compare them with the CSV "
-        "(needs no workspace; changes nothing)",
+        help="Rebuild a day's lakes CSV columns from the science file in its <date>_<State>_<Country>_daily.zip and compare "
+        "them with the lakes CSV in the same zip (needs no workspace; changes nothing)",
     )
-    q.add_argument("science_file", help="Path to <date>_science.nc; <date>_lakes.csv beside it is compared")
-    q.add_argument("--csv", help="Lakes CSV to compare with, if it is not beside the science file")
+    q.add_argument("bundle", help="Path to <date>_<State>_<Country>_daily.zip")
     q = sub.add_parser(
         "verify", help="Verify completed archive checksums and master CSV row identity"
     )
@@ -307,7 +306,7 @@ def dispatch(a):
     if a.command == "reproduce":  # reads two files; no workspace
         from .daily.reproduce import reproduce
 
-        return reproduce(a.science_file, a.csv)
+        return reproduce(a.bundle)
     ws = Workspace.create(a.output, a.references, a.scratch, a.ocssw)
     if a.command in NEEDS_WORKSPACE:
         from .queue_control import require_workspace

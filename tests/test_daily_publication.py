@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 import pytest
 
-from cyanotrend.common import Workspace
+from cyanotrend.common import Workspace, daily_file_prefix
 from cyanotrend.daily.merge import CSV_COLUMNS, _write_csv
 from cyanotrend.daily.publication import DailyPublisher
 
 
 def row(day, lid, value=1):
     return {"date_solar": day.isoformat(), "Hylak_id": lid,
-            "CI_cyano_detectable_cells": value, "day_status": "complete"}
+            "CI_cyano_detectable_cells": value}
 
 
 def read(path):
@@ -26,7 +26,7 @@ def publish(publisher, day, rows, state="Michigan"):
     relative = f"USA/{state}/{day.year:04d}/{day.month:02d}/{day.day:02d}"
     files = {}
     for suffix in ("lakes.csv", "grid.nc", "manifest.json"):
-        name = f"{day.isoformat()}_{suffix}"
+        name = f"{day.isoformat()}_{state}_USA_{suffix}"
         path = staging / name
         if suffix == "lakes.csv":
             _write_csv(path, rows)
@@ -73,7 +73,7 @@ def test_crash_recovery_finishes_date_without_losing_prior_backup(publisher, whe
 
     def crash(source, target):
         target = str(target)
-        if when == "grid" and target == str(folder / f"{day}_grid.nc"):
+        if when == "grid" and target == str(folder / f"{day}_Michigan_USA_grid.nc"):
             raise OSError("interrupted state grid publication")
         if target == str(publisher.master):
             if when == "before_master":
@@ -90,7 +90,7 @@ def test_crash_recovery_finishes_date_without_losing_prior_backup(publisher, whe
     publisher.recover()
     assert publisher.backup.read_bytes() == previous_master
     assert read(publisher.master)[0]["CI_cyano_detectable_cells"] == "9"
-    assert read(folder / f"{day}_lakes.csv") == read(publisher.master)
+    assert read(folder / f"{day}_Michigan_USA_lakes.csv") == read(publisher.master)
     assert not publisher.journal.exists()
     publisher.recover()
     assert publisher.backup.read_bytes() == previous_master
@@ -118,3 +118,9 @@ def test_duplicate_or_wrong_date_rows_cannot_replace_master(publisher):
         publish(publisher, day, [row(date(2024, 8, 15), 1)])
     assert publisher.master.read_bytes() == previous
     assert not publisher.journal.exists()
+
+
+def test_daily_file_names_carry_date_state_and_country():
+    assert daily_file_prefix(date(2025, 7, 2), "USA", "California") == "2025-07-02_California_USA"
+    assert daily_file_prefix(date(2025, 7, 2), "USA", "New York") == "2025-07-02_New_York_USA"
+    assert daily_file_prefix(date(2024, 8, 14), "CAN", "Ontario") == "2024-08-14_Ontario_CAN"

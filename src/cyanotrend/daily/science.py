@@ -1,6 +1,6 @@
 """Daily science NetCDF: every layer of the single-scene science product, merged per solar date, on ISIN bins.
 
-One file per state and date, beside the lakes CSV: <date>_science.nc. It carries the eleven rhos bands, the
+One file per state and date, beside the lakes CSV: <date>_<State>_<Country>_science.nc. It carries the eleven rhos bands, the
 five indices (CI, CI_cyano, NDCI, MPH, FAI), the masks, DN and scenes_valid, so the lakes CSV columns can
 be rebuilt from it at any time (see reproduce.py).
 
@@ -32,7 +32,7 @@ from ..schema import NASA_DETECTION_COLUMN
 from . import grid as isin
 from .features import INDICES, BANDS, MASKS, FLAG_LAYER
 
-SCHEMA = "cyanotrend-daily-science-2"  # 2: eleven rhos bands (adds rhos_443, rhos_510)
+SCHEMA = "cyanotrend-daily-science-3"  # 3: no lake_day_status layer (partial lakes are not written); 2: eleven rhos bands
 TILE = 128
 FILL = np.float32(-9999.0)
 MASK_ORDER = (["valid_water_mask"] + list(MASKS[:5]) + ["cloud_excluded_mask"] + list(MASKS[5:]))
@@ -105,7 +105,7 @@ def _wkt(lon0):
 
 
 def write_daily_science(path, day, method, cells, rows, limit):
-    """Write <date>_science.nc for the lakes in `cells` (see merge.merge_day for the tuple).
+    """Write <date>_<State>_<Country>_science.nc for the lakes in `cells` (see merge.merge_day for the tuple).
 
     rows: the CSV rows of the same lakes (lake table: day status and the NASA count).
     Returns False, writing nothing, when there are no cells.
@@ -262,9 +262,6 @@ def write_daily_science(path, day, method, cells, rows, limit):
             ds.createDimension("lake", len(ordered))
             table = [("lake_Hylak_id", "i4", np.int32(-1), [int(r["Hylak_id"]) for r in ordered],
                       {"long_name": "HydroLAKES identifier"}),
-                     ("lake_day_status", "i1", np.int8(-1), [0 if r["day_status"] == "complete" else 1 for r in ordered],
-                      {"long_name": "day status of the lake", "flag_values": np.array([0, 1], dtype=np.int8),
-                       "flag_meanings": "complete partial"}),
                      (f"lake_{NASA_DETECTION_COLUMN}", "i4", np.int32(-1),
                       [-1 if r.get(NASA_DETECTION_COLUMN, "") in ("", None) else int(r[NASA_DETECTION_COLUMN]) for r in ordered],
                       {"long_name": "NASA CyAN DN 1..253 cells inside the lake (verification only); -1: blank in the CSV (no NASA coverage or passes on other UTC days)"})]

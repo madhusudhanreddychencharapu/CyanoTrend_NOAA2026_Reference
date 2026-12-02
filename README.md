@@ -52,8 +52,8 @@ or executes a notebook at runtime. No Gradio, HTML maps or frontend are included
 CyanoTrend_Final_DataExtraction/
   reference_data/               # retained references; not copied into scene ZIPs
     obpg_cyan/                  # shared daily NASA GeoTIFF cache
-  .scratch/                     # temporary, isolated by scene UUID
-  Output Data/
+  scratch/                     # temporary, isolated by scene UUID
+  outputdata/
     master.csv
     master_backup.csv
     operations.sqlite3          # accessible through CLI/JSON reports
@@ -67,9 +67,11 @@ CyanoTrend_Final_DataExtraction/
       master_merged_daily.csv
       master_merged_daily_backup.csv
       <country>/<state>/<YYYY>/<MM>/<DD>/
-        YYYY-MM-DD_lakes.csv
-        YYYY-MM-DD_grid.nc
-        YYYY-MM-DD_manifest.json
+        YYYY-MM-DD_<State>_<Country>_daily.zip   (lakes.csv, manifest.json, science.nc)
+        YYYY-MM-DD_<State>_<Country>_grid.nc
+  logs/merge_logs/
+    YYYY-MM-DD_<State>_<Country>_merge.log   (one per state and date, rewritten each run)
+    merge_log_failed/                        (merges that raised an error)
 ```
 
 The CLI accepts alternate output, reference, scratch and OCSSW paths. There are

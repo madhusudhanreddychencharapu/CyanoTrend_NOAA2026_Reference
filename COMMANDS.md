@@ -136,7 +136,7 @@ looks at). The merge is the section 8 command for one date and one state
 first. Its log is `Output Data ISIN/logs/daily_<country>_<state>_<date>_<time>.log`. Every merge prints one line when
 it ends, for example `merged USA/MI 2024-08-14: 412 complete, 3 partial, 5 lake(s) waiting, 0 unavailable`.
 
-- A failed scene does not hold a date back. Its lakes come out `partial` (flagged in the CSV) and the date is merged.
+- A failed scene does not hold a date back. Its lakes are left out of the CSV and listed as `partial` in the manifest, and the date is merged.
 - If scene statuses change after a merge (`retry-failed`, another plan adds scenes of that date) the date is merged again.
 - It never queues scenes. If a date needs satellite passes that no plan lists ("not planned"), the line says how many
   and prints the `plan` command that would add them; you decide whether to run it.
@@ -256,12 +256,12 @@ cyanotrend --output "Output Data ISIN" daily --start 2024-08-14 --end 2024-08-14
 `--country` and `--state-id` go together (the IDs come from `regions`). Lakes that cannot be matched to any state
 are only merged by a `daily` run without these two options.
 
-Results: `Output Data ISIN/daily/<country>/<state>/<yyyy>/<mm>/<dd>/` (`<date>_lakes.csv`, `<date>_grid.nc`,
-`<date>_science.nc`, `<date>_manifest.json`) and `Output Data ISIN/daily/master_merged_daily.csv`. Lakes with scenes still
+Results: `Output Data ISIN/daily/<country>/<state>/<yyyy>/<mm>/<dd>/` (`<date>_<State>_<USA>_lakes.csv`, `<date>_<State>_<USA>_grid.nc`,
+`<date>_<State>_<USA>_science.nc`, `<date>_<State>_<USA>_manifest.json`) and `Output Data ISIN/daily/master_merged_daily.csv`. Lakes with scenes still
 missing are listed under `waiting_lakes` in the manifest. Finish or retry those scenes and run `daily` again
 for the same dates.
 
-**The science file `<date>_science.nc`** (one per state and date) holds every layer of the single-scene science
+**The science file `<date>_<State>_<USA>_science.nc`** (one per state and date) holds every layer of the single-scene science
 NetCDF: the 11 `rhos` bands (`rhos_443`, `rhos_490` ... `rhos_884`), `CI`, `CI_cyano`, `NDCI`, `MPH`, `FAI`, all 12 masks
 (`valid_water_mask`, `cloud_excluded_mask`, `ci_valid_mask`, ...), `DN`, `scenes_valid`, `Hylak_id`,
 `lake_support_mask`, `native_source_match_mask` and `footprint_area`. There is no 300 m resampling: one cell is
@@ -269,7 +269,7 @@ exactly one ISIN bin (about 290 m), and `row`, `col`, `bin`, `latitude` and `lon
 binned by area weight, then the day takes the highest pass value per layer, the same way as the indices (so each
 `rhos` band is its own highest value, and a bin seen by two passes can mix them). A mask is 1 when any pass set it,
 0 when a pass saw the bin and none did, and -1 when no pass saw it. Layers hold values on lake cells only. The file
-opens in QGIS/GDAL (tested) and SNAP (not tested here). `<date>_grid.nc` is unchanged.
+opens in QGIS/GDAL (tested) and SNAP (not tested here). `<date>_<State>_<USA>_grid.nc` is unchanged.
 
 The first merge of a date after this change rebuilds each scene's bin file from its native files (needs no new
 download and no new processing; it is slower, once per scene). Native files from older runs that lack a layer give an
@@ -337,10 +337,10 @@ Rebuild a day's lakes CSV columns from its science file alone and compare them w
 the statistics of all 5 indices and the NASA count; nothing is written, no workspace needed):
 
 ```bash
-cyanotrend reproduce "Output Data ISIN/daily/USA/Michigan/2024/08/14/2024-08-14_science.nc"
+cyanotrend reproduce "Output Data ISIN/daily/USA/Michigan/2024/08/14/2024-08-14_Michigan_USA_science.nc"
 ```
 
-It reads `2024-08-14_lakes.csv` from the same folder (or give `--csv PATH`) and ends with `ok: true`, or lists each
+It reads `2024-08-14_Michigan_USA_lakes.csv` from the same folder (or give `--csv PATH`) and ends with `ok: true`, or lists each
 value that differs.
 
 Check the processed scenes and the master CSV:

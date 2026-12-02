@@ -63,14 +63,16 @@ def test_daily_maximum_uses_all_scenes_independently_and_does_not_count_no_view_
 
 
 def test_columns_preserve_first_sixteen_and_follow_scene_index_order():
-    assert CSV_COLUMNS[:16] == [
+    assert CSV_COLUMNS[:14] == [
         "date_solar", "Hylak_id", "Lake_name", "Lake_area_km2", "states", "state_ids",
-        "latitude", "longitude", "day_status", "within_pass_method", "satellites",
+        "latitude", "longitude", "satellites",
         "scenes_used", "scene_ids", "scene_names", "failed_or_unavailable_scenes", "Lake_cells"]
     assert "native_lake_pixels" not in CSV_COLUMNS
     assert len(CSV_COLUMNS) == len(set(CSV_COLUMNS))
-    assert [CSV_COLUMNS.index(f"{name}_valid_cells") for name in INDICES] == sorted(
-        CSV_COLUMNS.index(f"{name}_valid_cells") for name in INDICES)
+    assert "CI_valid_cells" not in CSV_COLUMNS
+    counted = [name for name in INDICES if name != "CI"]
+    assert [CSV_COLUMNS.index(f"{name}_valid_cells") for name in counted] == sorted(
+        CSV_COLUMNS.index(f"{name}_valid_cells") for name in counted)
     for old in ("Non_detectable_cells", "CI_cyano_detectable_cells", "No_valid_data_cells",
                 "Cells_valid_in_two_or_more_scenes", "CI_cyano_max", "CI_cyano_mean_detectable"):
         assert old in CSV_COLUMNS
@@ -105,7 +107,6 @@ def test_daily_outputs_include_independent_indices_cloud_counts_and_one_nasa_cou
     rows, manifest, folder = _read(ws)
     row = rows[101]
     assert row[NASA_DETECTION_COLUMN] == "17"
-    assert row["within_pass_method"] == "area"
     assert int(row["Lake_cells"]) > 20
     assert row["Cloud_excluded_any_scene_cells"] == row["Cloud_excluded_with_valid_daily_CI_cells"] == row["Lake_cells"]
     assert row["Cloud_excluded_without_valid_daily_CI_cells"] == "0"
@@ -114,7 +115,7 @@ def test_daily_outputs_include_independent_indices_cloud_counts_and_one_nasa_cou
     assert float(row["FAI_p10"]) == pytest.approx(-0.01)
     assert float(row["CI_cyano_mean_detectable"]) == pytest.approx(0.002)
     assert manifest["nasa_cyan_comparison"]["date_utc"] == DAY
-    with netCDF4.Dataset(folder / f"{DAY}_grid.nc") as ds:
+    with netCDF4.Dataset(folder / f"{DAY}_Michigan_USA_grid.nc") as ds:
         for name in INDICES:
             assert name in ds.variables
         assert np.allclose(ds["NDCI"][:], -0.2)

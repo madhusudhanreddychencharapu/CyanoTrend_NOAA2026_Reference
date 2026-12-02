@@ -49,20 +49,24 @@ def _ours(lon, lat):
 def _daily_result(ws):
     """A merged daily result: lakes CSV (as published by `daily`) and the daily grid file."""
     rows = [
-        {"Hylak_id": 101, "Lake_name": "Lake A", "Lake_area_km2": 2.0, "states": "Michigan", "day_status": "complete",
+        {"Hylak_id": 101, "Lake_name": "Lake A", "Lake_area_km2": 2.0, "states": "Michigan", 
          "scenes_used": 1, "Lake_cells": 10, "ci_input_valid_cells": 9, "CI_cyano_detectable_cells": 5, NASA_DETECTION_COLUMN: 120},
-        {"Hylak_id": 202, "Lake_name": "Lake B", "Lake_area_km2": 5.0, "states": "Michigan", "day_status": "complete",
+        {"Hylak_id": 202, "Lake_name": "Lake B", "Lake_area_km2": 5.0, "states": "Michigan", 
          "scenes_used": 2, "Lake_cells": 20, "ci_input_valid_cells": 19, "CI_cyano_detectable_cells": 7, NASA_DETECTION_COLUMN: ""},
-        {"Hylak_id": 303, "Lake_name": "", "Lake_area_km2": 9.0, "states": "Michigan", "day_status": "partial",
+        {"Hylak_id": 303, "Lake_name": "", "Lake_area_km2": 9.0, "states": "Michigan", 
          "scenes_used": 1, "Lake_cells": 30, "ci_input_valid_cells": 29, "CI_cyano_detectable_cells": 9, NASA_DETECTION_COLUMN: 30},
-        {"Hylak_id": 404, "Lake_name": "Lake Alpha", "Lake_area_km2": 1.0, "states": "Michigan", "day_status": "complete",
+        {"Hylak_id": 404, "Lake_name": "Lake Alpha", "Lake_area_km2": 1.0, "states": "Michigan", 
          "scenes_used": 1, "Lake_cells": 3, "ci_input_valid_cells": 3, "CI_cyano_detectable_cells": 0, NASA_DETECTION_COLUMN: 0},
     ]
     folder = _folder(ws)
-    with (folder / f"{DAY}_lakes.csv").open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
+    import io
+    import zipfile
+    text = io.StringIO()
+    writer = csv.DictWriter(text, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+    with zipfile.ZipFile(folder / f"{DAY}_Michigan_USA_daily.zip", "w") as z:
+        z.writestr(f"{DAY}_Michigan_USA_lakes.csv", text.getvalue())
     keys, lake_id, value = [], [], []
     for hylak_id, polygon in POLY.items():
         lake_keys = g.lake_bins(polygon)
@@ -70,7 +74,7 @@ def _daily_result(ws):
         keys.append(lake_keys)
         lake_id.append(np.full(lake_keys.size, hylak_id))
         value.append(_ours(lon, lat))
-    with netCDF4.Dataset(folder / f"{DAY}_grid.nc", "w") as ds:
+    with netCDF4.Dataset(folder / f"{DAY}_Michigan_USA_grid.nc", "w") as ds:
         ds.createDimension("bin", sum(k.size for k in keys))
         for name, dtype, data in (("bin", "i8", np.concatenate(keys)), ("Hylak_id", "i8", np.concatenate(lake_id)),
                                   ("CI_cyano", "f4", np.concatenate(value))):
@@ -210,7 +214,7 @@ def test_scatter_lake_choice_errors_are_clear(ws):
         compare.scatter(ws, "USA", "MI", DAY, ["Erie"], polygons=POLY)
     with pytest.raises(ValueError, match="has no daily row"):
         compare.scatter(ws, "USA", "MI", DAY, ["999"], polygons=POLY)
-    assert compare._pick(compare._rows(_folder(ws) / f"{DAY}_lakes.csv"), "lake a")["Hylak_id"] == "101"  # exact beats partial
+    assert compare._pick(compare._bundle_rows(_folder(ws) / f"{DAY}_Michigan_USA_daily.zip"), "lake a")["Hylak_id"] == "101"  # exact beats partial
 
 
 def test_cli_commands_exist_and_lakes_prints_a_table(ws, capsys):

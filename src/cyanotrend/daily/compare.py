@@ -10,17 +10,18 @@ from __future__ import annotations
 
 import csv
 from datetime import date
+import io
 import json
 from pathlib import Path
 
 import numpy as np
 
-from ..common import dated_region_folder
+from ..common import dated_region_folder, daily_file_prefix
 from ..schema import NASA_DETECTION_COLUMN
 from . import grid as isin
 from .merge import DN_INTERCEPT, DN_SLOPE, detection_limit
 
-LAKE_COLUMNS = ("Hylak_id", "Lake_name", "Lake_area_km2", "states", "day_status", "scenes_used", "Lake_cells",
+LAKE_COLUMNS = ("Hylak_id", "Lake_name", "Lake_area_km2", "states", "scenes_used", "Lake_cells",
                 "ci_input_valid_cells", "CI_cyano_detectable_cells")
 
 
@@ -51,9 +52,11 @@ def _day_files(workspace, country, state_id, day):
     state_id = str(state_id)
     state = _state_name(workspace, country, state_id)
     folder = dated_region_folder(workspace.output / "daily", country, state, day)
-    files = {"state": state, "folder": folder, "lakes": folder / f"{day.isoformat()}_lakes.csv",
-             "grid": folder / f"{day.isoformat()}_grid.nc"}
-    if not files["lakes"].is_file() or not files["grid"].is_file():
+    prefix = daily_file_prefix(day, country, state)
+    from .publication import BUNDLE_SUFFIX
+    files = {"state": state, "folder": folder, "bundle": folder / f"{prefix}_{BUNDLE_SUFFIX}",
+             "grid": folder / f"{prefix}_grid.nc"}
+    if not files["bundle"].is_file() or not files["grid"].is_file():
         raise ValueError(
             f"No daily result for {state} on {day.isoformat()}. Run it first: cyanotrend --output "
             f"\"{workspace.output}\" daily --start {day} --end {day} --country {country} --state-id {state_id}"
@@ -64,6 +67,11 @@ def _day_files(workspace, country, state_id, day):
 def _rows(path):
     with Path(path).open(newline="") as f:
         return list(csv.DictReader(f))
+
+
+def _bundle_rows(bundle):
+    from .publication import read_bundle_text
+    return list(csv.DictReader(io.StringIO(read_bundle_text(bundle, "_lakes.csv"))))
 
 
 def _area(row):
@@ -85,7 +93,7 @@ def find_lakes(workspace, country, state_id, day, name=None, limit=30):
     """Lakes filed under the state with a merged daily row AND a NASA CyAN value on the date, biggest first."""
     day = date.fromisoformat(str(day))
     files = _day_files(workspace, country, state_id, day)
-    rows = _rows(files["lakes"])
+    rows = _bundle_rows(files["bundle"])
     comparable = [r for r in rows if (r.get(NASA_DETECTION_COLUMN) or "") != ""]
     needle = (name or "").strip().lower()
     matching = [r for r in comparable if needle in (r.get("Lake_name") or "").lower()] if needle else comparable
@@ -505,7 +513,7 @@ def scatter(workspace, country, state_id, day, lakes, out_dir=None, polygons=Non
     if not lakes:
         raise ValueError("Give at least one --lake")
     files = _day_files(workspace, country, state_id, day)
-    rows = _rows(files["lakes"])
+    rows = _bundle_rows(files["bundle"])
     chosen = []
     for spec in lakes:
         row = _pick(rows, spec)

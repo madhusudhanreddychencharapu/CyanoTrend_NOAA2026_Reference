@@ -32,7 +32,7 @@ can change on reruns even when numerical inputs and outputs are unchanged.
 from __future__ import annotations
 
 import csv
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -45,7 +45,7 @@ from ..common import dated_region_folder, digest, file_lock, utcnow
 from ..ledger import Ledger
 from . import grid as isin
 from .regions import RegionOwners, is_region, lake_longitude, state_scope
-from .features import INDICES, FLAGS, BANDS, MASKS, summary as index_summary
+from .features import INDICES, FLAGS, BANDS, MASKS, OMITTED_INDEX_STATS, summary as index_summary
 from ..schema import NASA_DETECTION_COLUMN
 
 SCHEMA = "cyanotrend-daily-3"
@@ -60,7 +60,7 @@ DN_SLOPE = 0.011714
 DN_INTERCEPT = -4.1870866  # CIcyano = 10**(DN * 0.011714 - 4.1870866), CyAN V6
 CSV_COLUMNS = [
     "date_solar", "Hylak_id", "Lake_name", "Lake_area_km2", "states", "state_ids",
-    "latitude", "longitude", "day_status", "within_pass_method", "satellites",
+    "latitude", "longitude", "satellites",
     "scenes_used", "scene_ids", "scene_names", "failed_or_unavailable_scenes",
     "Lake_cells",
     "primary_retained_cells",
@@ -71,7 +71,8 @@ CSV_COLUMNS = [
     "Cells_valid_in_two_or_more_scenes", NASA_DETECTION_COLUMN,
 ]
 for _index in INDICES:
-    CSV_COLUMNS.extend(f"{_index}_{stat}" for stat in ("valid_cells", "mean", "median", "p10", "p90", "max"))
+    CSV_COLUMNS.extend(f"{_index}_{stat}" for stat in ("valid_cells", "mean", "median", "p10", "p90", "max")
+                       if (_index, stat) not in OMITTED_INDEX_STATS)
     if _index == "CI_cyano":
         CSV_COLUMNS.append("CI_cyano_mean_detectable")
 
@@ -323,6 +324,7 @@ def merge_day(workspace, ledger, lakes, day, method, catalogue, rows_by_day, sta
     from shapely import union_all
 
     # Scenes of the solar date can start on the UTC day before or after it.
+    started = datetime.now(timezone.utc)  # merge log: run start
     day_rows = [r for offset in (-1, 0, 1) for r in rows_by_day.get(day + timedelta(days=offset), [])]
     processed = [r for r in day_rows if r["status"] in DONE]
     if not processed:
@@ -445,9 +447,10 @@ def merge_day(workspace, ledger, lakes, day, method, catalogue, rows_by_day, sta
             unavailable.append({**describe, "failed_scenes": failed})
             continue
         used_days[int(lake.Hylak_id)] = {isin.utc_date(scenes[sid]["start"]) for sid in used}
-        status = "partial" if failed else "complete"
         if failed:
+            # Partial lakes are not written to the daily CSV, science file or master; the manifest lists them.
             partial.append({**describe, "failed_or_unavailable_scenes": failed})
+            continue
         lake_keys = lake_bins.get(lake.Hylak_id, lake.geometry)
         merged = {index: merge_cells(lake_keys, contributions, index) for index in INDICES}
         valid, value, seen = merged["CI_cyano"]
@@ -468,8 +471,6 @@ def merge_day(workspace, ledger, lakes, day, method, catalogue, rows_by_day, sta
             "state_ids": lake.state_ids,
             "latitude": _text(getattr(lake, "latitude", "")),
             "longitude": _text(getattr(lake, "longitude", "")),
-            "day_status": status,
-            "within_pass_method": method,
             "satellites": ";".join(satellites),
             "scenes_used": len(used),
             "scene_ids": ";".join(sorted(used)),
@@ -487,7 +488,7 @@ def merge_day(workspace, ledger, lakes, day, method, catalogue, rows_by_day, sta
             "No_valid_data_cells": int((~valid).sum()),
             "Cells_valid_in_two_or_more_scenes": int((seen >= 2).sum()),
             **{f"{index}_{stat}": v for index, values in daily_indices.items()
-               for stat, v in index_summary(values).items()},
+               for stat, v in index_summary(values).items() if (index, stat) not in OMITTED_INDEX_STATS},
             "CI_cyano_mean_detectable": float(value[detected].mean()) if detected.any() else "",
         })
     rows.sort(key=lambda r: r["Hylak_id"])
@@ -519,8 +520,8 @@ def merge_day(workspace, ledger, lakes, day, method, catalogue, rows_by_day, sta
         })
     counts = {
         "lakes_touched_by_processed_scenes": len(checklist),
-        "merged_complete": sum(r["day_status"] == "complete" for r in rows),
-        "merged_partial": sum(r["day_status"] == "partial" for r in rows),
+        "merged_complete": len(rows),
+        "merged_partial": len(partial),
         "waiting": len(waiting),
         "unavailable": len(unavailable),
     }
@@ -545,7 +546,7 @@ def merge_day(workspace, ledger, lakes, day, method, catalogue, rows_by_day, sta
             "statistics": "per lake, finite daily bin values (maximum over scenes of the scene area-weighted means); CI uses candidate values, CI_cyano includes valid non-detections, other indices use their existing valid masks",
             "cloud_counts": "any cloud_excluded_mask observation overlapping a cell, split by availability of valid daily CI; not proof that cloud alone caused missing data",
             "detection": f"CI_cyano >= {limit:.6g} (NASA V6 DN 1)",
-            "science_nc": "<date>_science.nc: every layer of the single-scene science product on ISIN bins (rhos bands, indices, masks); bands and indices are the highest scene value per bin (rhos per band, so a bin seen twice can mix passes), masks are set when any scene set them",
+            "science_nc": "<date>_<State>_<Country>_science.nc, inside <date>_<State>_<Country>_daily.zip: every layer of the single-scene science product on ISIN bins (rhos bands, indices, masks); bands and indices are the highest scene value per bin (rhos per band, so a bin seen twice can mix passes), masks are set when any scene set them",
         },
         "grid": isin.grid_definition(),
         "catalogue": {"bbox": list(bbox), "products_listed": len(listed)},
@@ -562,6 +563,7 @@ def merge_day(workspace, ledger, lakes, day, method, catalogue, rows_by_day, sta
     region_of = {}
     for hylak_id in sorted(set(checklist) & ({r["Hylak_id"] for r in rows}
                                              | {w["Hylak_id"] for w in waiting}
+                                             | {p["Hylak_id"] for p in partial}
                                              | {u["Hylak_id"] for u in unavailable})):
         region = owner_of(lake_of[hylak_id], checklist[hylak_id])
         if region is not None:
@@ -571,7 +573,8 @@ def merge_day(workspace, ledger, lakes, day, method, catalogue, rows_by_day, sta
         else:
             warnings.append(f"Hylak_id={hylak_id}: no country/state folder could be assigned; not listed in a folder manifest")
     folders = publish_day(workspace, day, rows, cells, manifest, checklist, region_of,
-                          replace_ids=set(checklist) if only is not None else None)
+                          replace_ids=set(checklist) if only is not None else None,
+                          run={"started": started, "method": method, "processed_scenes": len(processed)})
     missing = [{"name": names[info["ids"][0]], "satellite": key[0], "sensing_start": key[1],
                 "ledger_status": next((status_of[sid] for sid in info["ids"] if status_of.get(sid)), "not planned")}
                for key, info in sorted(holding_back.items())]
@@ -662,6 +665,7 @@ def run_daily(workspace, start, end, method="area", catalogue=None, lakes=None, 
             sig = fingerprint(day)
             row = run_id if run_id is not None else ledger.daily_start(
                 country, state_id, day.isoformat(), "manual", sig)
+            started_at = datetime.now(timezone.utc)
             try:
                 result = merge_day(workspace, ledger, lakes, day, method, catalogue,
                                    rows_by_day, status_of, cache, capped, owners, only)
@@ -671,7 +675,12 @@ def run_daily(workspace, start, end, method="area", catalogue=None, lakes=None, 
             except Exception as exc:
                 from ..telemetry import redact
                 ok = False
-                results.append({"date": day.isoformat(), "error": redact(f"{type(exc).__name__}: {exc}")[:1000]})
+                from .publication import write_failed_merge_log
+                import traceback
+                failed_log = write_failed_merge_log(workspace, day, started_at, country, state_id,
+                                                    redact(traceback.format_exc()))
+                results.append({"date": day.isoformat(), "error": redact(f"{type(exc).__name__}: {exc}")[:1000],
+                                "failed_log": str(failed_log)})
                 ledger.daily_finish(row, "failed", error=results[-1]["error"], signature=sig)
                 if publisher.journal.exists():
                     # Finish this interrupted publication on restart before starting another date.

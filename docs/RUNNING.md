@@ -66,7 +66,7 @@ PYTHONPATH=src python -m cyanotrend --help
 ## 2. Choose physical storage paths
 
 Defaults are relative to the current directory: `Output Data`, `reference_data`,
-and `.scratch`. Keep running from the same project directory unless passing
+and `scratch`. Keep running from the same project directory unless passing
 absolute paths. Final output and scratch must be separate directory trees.
 
 The following is an **example**, not a known existing `/data` destination.
@@ -194,7 +194,7 @@ cyanotrend --output "Output Data Notebook Parity" run --workers 5 --auto-daily
 cyanotrend --output "Output Data Notebook Parity" run --workers 5 --once --auto-daily
 ```
 
-Rules: a failed scene does not block a merge (its lakes become `partial`, flagged); a date is merged again when
+Rules: a failed scene does not block a merge (its lakes are left out of the CSV and listed as `partial` in the manifest); a date is merged again when
 the final scene statuses it was merged from change (`retry-failed`, another plan adding scenes of that date);
 nothing is ever queued by the merge: after each merge `run` prints how many scenes the date still needs that no
 plan lists, and the `plan` command that would add them; Ctrl+C or SIGTERM starts no new merge but lets the running
@@ -356,15 +356,17 @@ For a lake whose record belongs to Michigan, the files are:
 
 ```text
 Output Data Notebook Parity/daily/USA/Michigan/2024/08/14/
-  2024-08-14_lakes.csv
-  2024-08-14_grid.nc
-  2024-08-14_science.nc
-  2024-08-14_manifest.json
+  2024-08-14_Michigan_USA_daily.zip      (lakes.csv, manifest.json, science.nc)
+  2024-08-14_Michigan_USA_grid.nc
 ```
 
-`2024-08-14_science.nc` carries every layer of the single-scene science NetCDF (11 `rhos` bands, 5 indices, 12 masks,
-`DN`, `scenes_valid`, lake IDs) with one cell per ISIN bin. `cyanotrend reproduce <that file>` rebuilds the lakes CSV
-columns from it and compares them with the CSV.
+The merge log for that state and date is `<output>/logs/merge_logs/2024-08-14_Michigan_USA_merge.log`. It is rewritten on every run: run start,
+duration, counts, the reason each lake is not complete, warnings, and the files written. A merge that raises writes its
+traceback to `<output>/logs/merge_logs/merge_log_failed/` instead.
+
+The `science.nc` inside the zip carries every layer of the single-scene science NetCDF (11 `rhos` bands, 5 indices, 12 masks,
+`DN`, `scenes_valid`, lake IDs) with one cell per ISIN bin. `cyanotrend reproduce <daily.zip>` rebuilds the lakes CSV
+columns from the science file and compares them with the `lakes.csv` in the same zip.
 
 `daily --country ISO3 --state-id ID` merges only the lakes that touch that state and are filed under it,
 which is much faster than merging every lake the scenes touch. In that mode only those lakes' rows are

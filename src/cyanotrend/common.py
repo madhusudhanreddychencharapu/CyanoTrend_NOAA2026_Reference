@@ -48,6 +48,13 @@ def dated_region_folder(root, country, state, day):
             / f"{day.month:02d}" / f"{day.day:02d}")
 
 
+def daily_file_prefix(day, country, state):
+    """File prefix of one state's daily products, e.g. 2025-07-02_California_USA (spaces become underscores)."""
+    state = path_component(state, "state name")
+    country = path_component(country, "country")
+    return f"{day.isoformat()}_{'_'.join(state.split())}_{country}"
+
+
 def atomic_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,9 +99,9 @@ class Workspace:
     @classmethod
     def create(
         cls,
-        output="Output Data",
+        output="outputdata",
         references="reference_data",
-        scratch=".scratch",
+        scratch="scratch",
         ocssw="~/cyanoTrend/software/ocssw",
     ):
         return cls(

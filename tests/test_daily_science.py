@@ -106,7 +106,10 @@ def _day(ws):
 def test_science_file_has_every_layer_exact_cells_and_reproduces_the_csv(workspace):
     ws = workspace
     scenes, (rows, manifest, folder) = _day(ws)
-    path = folder / f"{DAY}_science.nc"
+    import pathlib
+    import tempfile
+    from cyanotrend.daily.publication import extract_bundle_member
+    path = extract_bundle_member(folder / f"{DAY}_Michigan_USA_daily.zip", "_science.nc", pathlib.Path(tempfile.mkdtemp()))
     assert path.is_file() and "science_nc" in manifest["rules"]
     with netCDF4.Dataset(path) as ds:
         ds.set_auto_maskandscale(False)
@@ -135,7 +138,7 @@ def test_science_file_has_every_layer_exact_cells_and_reproduces_the_csv(workspa
         assert (ds["scenes_valid"][:][lake] == 2).all()
         # the same bins and values as the existing grid file
         keys = ds["bin"][:][lake]
-        with netCDF4.Dataset(folder / f"{DAY}_grid.nc") as grid:
+        with netCDF4.Dataset(folder / f"{DAY}_Michigan_USA_grid.nc") as grid:
             order = np.argsort(grid["bin"][:])
             pos = order[np.searchsorted(grid["bin"][:][order], keys)]
             assert (grid["bin"][:][pos] == keys).all() and keys.size == grid["bin"].size
@@ -143,28 +146,43 @@ def test_science_file_has_every_layer_exact_cells_and_reproduces_the_csv(workspa
                 assert np.array_equal(np.asarray(grid[name][:], dtype=np.float32)[pos], ds[name][:][lake])
             assert np.array_equal(grid["DN"][:][pos], ds["DN"][:][lake])
         assert ds[f"lake_{NASA_DETECTION_COLUMN}"][:].tolist() == [17]
-    result = reproduce(path)
+    result = reproduce(folder / f"{DAY}_Michigan_USA_daily.zip")
     assert result["ok"], result
     assert result["lakes"] == 1 and result["values_compared"] >= 40
 
 
+def _rewrite_bundle_member(bundle, suffix, data):
+    import zipfile
+    with zipfile.ZipFile(bundle) as z:
+        items = {name: z.read(name) for name in z.namelist()}
+    items[next(n for n in items if n.endswith(suffix))] = data
+    with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, content in items.items():
+            z.writestr(name, content)
+
+
 def test_reproduce_reports_a_csv_that_no_longer_matches(workspace):
+    import io
+    from cyanotrend.daily.publication import read_bundle_text
     _, (rows, manifest, folder) = _day(workspace)
-    path = folder / f"{DAY}_lakes.csv"
-    with path.open(newline="") as f:
-        table = list(csv.DictReader(f))
+    bundle = folder / f"{DAY}_Michigan_USA_daily.zip"
+    table = list(csv.DictReader(io.StringIO(read_bundle_text(bundle, "_lakes.csv"))))
     table[0]["Cloud_excluded_any_scene_cells"] = "1"
-    _write_csv(path, table)
-    result = reproduce(folder / f"{DAY}_science.nc")
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=list(table[0]))
+    writer.writeheader()
+    writer.writerows(table)
+    _rewrite_bundle_member(bundle, "_lakes.csv", out.getvalue().encode())
+    result = reproduce(bundle)
     assert not result["ok"] and any("Cloud_excluded_any_scene_cells" in m for m in result["mismatches"])
 
 
 def test_reproduce_command_runs_without_a_workspace(workspace, capsys):
     from cyanotrend.cli import main
     _, (rows, manifest, folder) = _day(workspace)
-    assert main(["reproduce", str(folder / f"{DAY}_science.nc")]) == 0
+    assert main(["reproduce", str(folder / f"{DAY}_Michigan_USA_daily.zip")]) == 0
     assert "mismatch_count" in capsys.readouterr().out
-    assert main(["reproduce", str(folder / "missing_science.nc")]) == 1
+    assert main(["reproduce", str(folder / "missing_daily.zip")]) == 1
 
 
 def test_old_scene_bin_files_are_rebuilt_from_the_native_files(workspace):
@@ -211,14 +229,14 @@ def test_a_rewritten_state_folder_does_not_keep_an_old_science_file(tmp_path):
         relative = "USA/Michigan/2024/08/14"
         files = {}
         for suffix in ["lakes.csv", "grid.nc", "manifest.json"] + (["science.nc"] if with_science else []):
-            name = f"{day.isoformat()}_{suffix}"
+            name = f"{day.isoformat()}_Michigan_USA_{suffix}"
             if suffix == "lakes.csv":
                 _write_csv(staging / name, [csv_row(day, 1)])
             else:
                 (staging / name).write_text("x")
             files[f"{relative}/{name}"] = staging / name
         publisher.publish(day, [csv_row(day, 1)], files, staging)
-        return publisher.root / relative / f"{day.isoformat()}_science.nc"
+        return publisher.root / relative / f"{day.isoformat()}_Michigan_USA_science.nc"
 
     assert put(True).is_file()
     assert not put(False).exists()

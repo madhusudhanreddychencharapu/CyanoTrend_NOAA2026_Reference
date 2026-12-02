@@ -373,10 +373,12 @@ def _lakes():
 
 
 def _read(ws, state="Michigan"):
+    import io
+    from cyanotrend.daily.publication import read_bundle_text
     folder = ws.output / "daily" / "USA" / state / "2024" / "08" / "14"
-    with (folder / f"{DAY}_lakes.csv").open() as f:
-        rows = {int(r["Hylak_id"]): r for r in csv.DictReader(f)}
-    manifest = json.loads((folder / f"{DAY}_manifest.json").read_text())
+    bundle = folder / f"{DAY}_{state.replace(' ', '_')}_USA_daily.zip"
+    rows = {int(r["Hylak_id"]): r for r in csv.DictReader(io.StringIO(read_bundle_text(bundle, "_lakes.csv")))}
+    manifest = json.loads(read_bundle_text(bundle, "_manifest.json"))
     return rows, manifest, folder
 
 
@@ -417,8 +419,7 @@ def test_michigan_then_wisconsin_day(workspace):
     a = rows[101]
     per_row_a = _bins_per_row(_lake_polygon(*LAKE_A))
     n_a = sum(per_row_a.values())
-    assert a["day_status"] == "complete" and a["satellites"] == "S3A;S3B" and a["scenes_used"] == "2"
-    assert a["within_pass_method"] == "area"
+    assert a["satellites"] == "S3A;S3B" and a["scenes_used"] == "2"
     assert int(a["Lake_cells"]) == n_a
     assert int(a["CI_cyano_detectable_cells"]) == sum(per_row_a[ROW + r] for r in range(4))
     assert int(a["Non_detectable_cells"]) == 0
@@ -432,7 +433,7 @@ def test_michigan_then_wisconsin_day(workspace):
     s3a_entry = next(x for x in manifest["acquisitions"] if x["satellite"] == "S3A")
     assert s3a_entry["status"] == "done" and len(s3a_entry["versions"]) == 2  # NR version not needed
     assert (ws.archive(s3a1).parent / f"{s3a1['id']}_cfg_isin_grid.nc").exists()
-    with netCDF4.Dataset(folder / f"{DAY}_grid.nc") as ds:
+    with netCDF4.Dataset(folder / f"{DAY}_Michigan_USA_grid.nc") as ds:
         assert ds.dimensions["bin"].size == n_a
         assert sorted(set(ds["DN"][:].tolist()))[-1] == 255
         assert set(ds["scenes_valid"][:].tolist()) == {0, 2}  # two passes see rows 0-3
@@ -458,11 +459,11 @@ def test_michigan_then_wisconsin_day(workspace):
     b = wi_rows[202]
     per_row_b = _bins_per_row(_lake_polygon(*LAKE_B))
     n_b = sum(per_row_b.values())
-    assert b["day_status"] == "complete" and b["states"] == "Michigan; Wisconsin"
+    assert b["states"] == "Michigan; Wisconsin"
     assert int(b["Lake_cells"]) == n_b
     assert int(b["CI_cyano_detectable_cells"]) == per_row_b[ROW + 2]
     assert int(b["Non_detectable_cells"]) == n_b - per_row_b[ROW + 2]
-    with netCDF4.Dataset(wi_folder / f"{DAY}_grid.nc") as ds:
+    with netCDF4.Dataset(wi_folder / f"{DAY}_Wisconsin_USA_grid.nc") as ds:
         assert set(ds["Hylak_id"][:].tolist()) == {202}
     with (ws.output / "daily/master_merged_daily.csv").open() as f:
         master = list(csv.DictReader(f))
@@ -487,11 +488,11 @@ def test_permanently_failed_scene_gives_partial_row(workspace):
     with patch("cyanotrend.references.manifest", return_value={"reference_id": "ref"}):
         result = run_daily(ws, DAY, DAY, catalogue=lambda a, b, bbox=None: [s3a1, s3b1], lakes=_lakes().iloc[[0]])
     rows, manifest, _ = _read(ws)
-    assert rows[101]["day_status"] == "partial"
-    assert rows[101]["failed_or_unavailable_scenes"] == s3b1["name"]
-    assert int(rows[101]["CI_cyano_detectable_cells"]) == int(rows[101]["Lake_cells"]) > 0
+    assert 101 not in rows  # partial lakes are not written to the CSV ...
+    assert [p["Hylak_id"] for p in manifest["partial_lakes"]] == [101]  # ... they are listed in the manifest
+    assert manifest["partial_lakes"][0]["failed_or_unavailable_scenes"] == [s3b1["name"]]
     assert any("max-scenes" in w for w in manifest["warnings"])
-    assert result["days"][0]["merged_partial"] == 1
+    assert result["days"][0]["merged_partial"] == 1 and result["days"][0]["merged_complete"] == 0
 
 
 def test_daily_command_is_available():
@@ -549,11 +550,13 @@ def test_pass_on_the_previous_utc_day_belongs_to_the_solar_date_of_the_lake(work
             result = run_daily(ws, day, day, catalogue=catalogue, lakes=_far_lake())["days"][0]
             folder = ws.output / "daily" / "RUS" / "Sakhalin" / day[:4] / day[5:7] / day[8:]
             if day == "2024-08-14":
-                with (folder / f"{day}_lakes.csv").open() as f:
-                    (row,) = list(csv.DictReader(f))
-                assert row["date_solar"] == day and row["Hylak_id"] == "303" and row["day_status"] == "complete"
+                import io
+                from cyanotrend.daily.publication import read_bundle_text
+                bundle = folder / f"{day}_Sakhalin_RUS_daily.zip"
+                (row,) = list(csv.DictReader(io.StringIO(read_bundle_text(bundle, "_lakes.csv"))))
+                assert row["date_solar"] == day and row["Hylak_id"] == "303" and row["Lake_cells"]
                 assert row[NASA_DETECTION_COLUMN] == ""  # NASA's product is by UTC date: no comparison here
-                assert json.loads((folder / f"{day}_manifest.json").read_text())["date_solar"] == day
+                assert json.loads(read_bundle_text(bundle, "_manifest.json"))["date_solar"] == day
             else:
                 assert not folder.exists()  # the pass is not on this solar date
     assert ("2024-08-13", "2024-08-14") in asked  # the catalogue window follows the lake longitude
@@ -600,7 +603,8 @@ def test_lake_shared_by_two_regions_has_one_record_under_the_first_processed_reg
     wisconsin_rows, _, _ = _read(ws, "Wisconsin")
     assert 202 in wisconsin_rows  # lake B: only inside Wisconsin, whichever plan came first
     assert (101 in wisconsin_rows) == (owner == "Wisconsin")  # never filed twice
-    manifest = json.loads((shared_folder / f"{DAY}_manifest.json").read_text())
+    from cyanotrend.daily.publication import read_bundle_text
+    manifest = json.loads(read_bundle_text(shared_folder / f"{DAY}_{owner}_USA_daily.zip", "_manifest.json"))
     assert manifest["output_region"]["lake_basis"]["101"] == "first_plan_region"
     with (ws.output / "daily/master_merged_daily.csv").open() as f:
         master = list(csv.DictReader(f))
@@ -623,9 +627,10 @@ def test_other_countries_and_unmatched_lakes_use_the_same_layout(workspace):
     lakes.loc[1, ["country_iso3", "state_name", "admin_match_status"]] = ["", "", "unmatched"]  # pour point off land
     with patch("cyanotrend.references.manifest", return_value={"reference_id": "ref"}):
         assert run_daily(ws, DAY, DAY, catalogue=lambda a, b, bbox=None: [scene], lakes=lakes)["ok"]
-    canada = ws.output / "daily" / "CAN" / "Ontario" / "2024" / "08" / "14" / f"{DAY}_lakes.csv"
-    with canada.open() as f:
-        assert [int(r["Hylak_id"]) for r in csv.DictReader(f)] == [101]
+    canada = ws.output / "daily" / "CAN" / "Ontario" / "2024" / "08" / "14" / f"{DAY}_Ontario_CAN_daily.zip"
+    import io
+    from cyanotrend.daily.publication import read_bundle_text
+    assert [int(r["Hylak_id"]) for r in csv.DictReader(io.StringIO(read_bundle_text(canada, "_lakes.csv")))] == [101]
     rows, manifest, _ = _read(ws, "Michigan")  # lake B: unmatched, so the region that processed the scene
     assert list(rows) == [202]
     assert manifest["output_region"]["lake_basis"] == {"202": "first_scene_region"}

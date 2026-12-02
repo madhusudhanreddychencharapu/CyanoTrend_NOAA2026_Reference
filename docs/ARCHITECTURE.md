@@ -159,8 +159,9 @@ the UTC date of the pass is the day before the solar date. For each solar date: 
 gives the S3A/S3B scenes of the UTC days it can reach (one or two); a lake's checklist is the
 scenes touching it whose solar date at the lake is the date (NR/NT versions of one
 acquisition count once). The ledger ticks the list. Complete lakes are merged;
-lakes whose missing scenes all failed permanently are merged and flagged
-`partial`; lakes still waiting get no row and are listed in the manifest. A lake's
+lakes whose missing scenes all failed permanently are `partial`: they get no CSV,
+science or master row and are listed in the manifest (`partial_lakes`); lakes still
+waiting get no row either and are listed in the manifest. A lake's
 bins are the ISIN bins whose centres lie inside its polygon; each index keeps
 the highest scene value of each bin (the maximum over the lake's scenes of the
 scenes' area-weighted means) and is "no valid data" only when no scene saw it
@@ -168,9 +169,8 @@ validly. The number of scenes with a valid view of each bin is stored
 (`scenes_valid` in the daily NetCDF). `Lake_cells` and the other `*_cells`
 columns count bins. Calculated rows/cells are
 partitioned by country and state for every country:
-`<output>/daily/<country>/<state>/YYYY/MM/DD/YYYY-MM-DD_lakes.csv`, with
-`YYYY-MM-DD_manifest.json`, `YYYY-MM-DD_grid.nc` and `YYYY-MM-DD_science.nc` (all science layers on exact ISIN cells,
-`daily/science.py`) beside it. A lake that borders several
+`<output>/daily/<country>/<state>/YYYY/MM/DD/`: `YYYY-MM-DD_<State>_<Country>_daily.zip` (the lakes CSV, the manifest and the science file
+with all layers on exact ISIN cells, `daily/science.py`), `YYYY-MM-DD_<State>_<Country>_grid.nc`. The merge log of each state and date goes to `<output>/logs/merge_logs/`. A lake that borders several
 states or countries (Lake Michigan, Lake Erie) has exactly one record per date, under the
 region whose plan processed it first (`daily/regions.py`): (1) the earliest-created plan whose
 country/state touches the lake and that listed one of its scenes; (2) otherwise the state of
