@@ -367,7 +367,7 @@ def dispatch(a):
                 os.environ["CDSE_PASSWORD"] = getpass.getpass(
                     "CDSE password (hidden): "
                 )
-        return serve(ws, a.workers, a.once, auto_daily=a.auto_daily)
+        return serve(ws, a.workers, a.once, auto_daily=a.auto_daily, prefetch=True)
     if a.command == "verify":
         return verify(ws, a.scene_id)
     ledger = Ledger(ws.db)

@@ -260,17 +260,51 @@ def lake_sources(geometry, records):
     return candidates
 
 
-def measure_daily(lakes, acquisition_start, cache, lake_ids=None):
-    """Measure the original daily NASA raster once per requested lake, without resampling."""
+# (minx, miny, maxx, maxy) in degrees, each widened by about 1 degree around the
+# CONUS and Alaska product extents: CONUS, Alaska mainland, and the Aleutians west of 180.
+NASA_FOOTPRINT_BOXES = (
+    (-126.0, 23.0, -65.0, 51.0),
+    (-180.0, 50.0, -128.0, 73.0),
+    (171.0, 50.0, 180.0, 73.0),
+)
+
+
+def lakes_in_nasa_footprint(lakes):
+    """True when any lake's bounds touch a CONUS or Alaska box.
+
+    Deliberately wide: a false True only costs one catalogue query, while a false
+    False would silently drop NASA values.
+    """
+    if lakes is None or len(lakes) == 0:
+        return False
+    bounds = lakes.to_crs(4326).geometry.bounds
+    for minx, miny, maxx, maxy in NASA_FOOTPRINT_BOXES:
+        hit = (
+            (bounds.maxx >= minx) & (bounds.minx <= maxx)
+            & (bounds.maxy >= miny) & (bounds.miny <= maxy)
+        )
+        if hit.any():
+            return True
+    return False
+
+
+def measure_daily(lakes, acquisition_start, cache, lake_ids=None, discover=True):
+    """Measure the original daily NASA raster once per requested lake, without resampling.
+
+    discover=False skips the catalogue request; every lake then takes the same
+    "no daily NASA coverage" path it takes today when no tile matches.
+    """
     day = utc_date(acquisition_start)
     lake_ids = list(lakes.Hylak_id if lake_ids is None else lake_ids)
     catalogue_error = None
-    try:
-        records = discover_tiles(day)
-    except Exception as exc:
-        records = []
-        catalogue_error = redact(f"{type(exc).__name__}: {exc}")[:500]
-        LOG.warning("NASA CyAN catalogue unavailable for %s: %s", day, catalogue_error)
+    records = []
+    if discover:
+        try:
+            records = discover_tiles(day)
+        except Exception as exc:
+            records = []
+            catalogue_error = redact(f"{type(exc).__name__}: {exc}")[:500]
+            LOG.warning("NASA CyAN catalogue unavailable for %s: %s", day, catalogue_error)
     geometries = lakes.to_crs(4326).set_index("Hylak_id").geometry
     rows, provenance, lake_warnings = [], {}, {}
     file_cache = {}
@@ -379,9 +413,9 @@ def measure_daily(lakes, acquisition_start, cache, lake_ids=None):
     return nasa, metadata
 
 
-def compare_scene(stats, lakes, acquisition_start, cache):
+def compare_scene(stats, lakes, acquisition_start, cache, discover=True):
     """Add the NASA daily count to scene statistics; keep detailed provenance in memory."""
-    nasa, metadata = measure_daily(lakes, acquisition_start, cache, stats.Hylak_id)
+    nasa, metadata = measure_daily(lakes, acquisition_start, cache, stats.Hylak_id, discover=discover)
     nasa.index = stats.index
     result = stats.copy()
     result[NASA_DETECTION_COLUMN] = nasa[NASA_DETECTION_COLUMN]

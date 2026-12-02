@@ -1,6 +1,7 @@
 """Five independent scene subprocesses and exactly one CSV publisher."""
 
 from __future__ import annotations
+import concurrent.futures as cf
 import json
 import os
 import shutil
@@ -82,7 +83,58 @@ def reconcile(workspace, ledger, publisher, active_ids=()):
             raise
 
 
-def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False):
+def _download(scene):
+    """The same staging call a worker makes for its own scene."""
+    from .core import staging
+
+    return staging.stage_scene_efficient(
+        scene, os.environ["CDSE_USERNAME"], os.environ["CDSE_PASSWORD"]
+    )
+
+
+class Prefetcher:
+    """Downloads the next queued scenes while every worker slot is busy.
+
+    The coordinator waits for a scene's prefetch to finish before starting that
+    scene's worker, so two writers never touch the same scene's files. A failed
+    prefetch is only reported; the worker then downloads the scene itself.
+    """
+
+    def __init__(self, depth, download, threads=2):
+        self.depth = depth
+        self.download = download
+        self.pool = cf.ThreadPoolExecutor(max_workers=threads, thread_name_prefix="prefetch")
+        self.futures = {}
+
+    def top_up(self, ledger):
+        queued = ledger.queued(self.depth)
+        wanted = {row["id"] for row in queued}
+        for sid in list(self.futures):
+            if sid not in wanted and self.futures[sid].done():
+                del self.futures[sid]
+        for row in queued:
+            if row["id"] not in self.futures:
+                scene = json.loads(row["scene_json"])
+                self.futures[row["id"]] = self.pool.submit(self.download, scene)
+
+    def wait(self, sid):
+        future = self.futures.pop(sid, None)
+        if future is None:
+            return
+        try:
+            future.result()
+        except Exception as exc:
+            print(
+                f"{utcnow()} prefetch for {sid} failed ({type(exc).__name__}); "
+                "the worker will download it",
+                flush=True,
+            )
+
+    def close(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+
+def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False, prefetch=False):
     if workers < 1:
         raise ValueError("workers must be positive")
     workspace.ensure()
@@ -99,6 +151,7 @@ def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False):
     active = {}
     stopping = False
     auto = None
+    prefetcher = Prefetcher(workers, _download) if prefetch else None
     if auto_daily:
         from .daily.auto import AutoDaily
 
@@ -124,11 +177,15 @@ def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False):
                         log.close()
                         del active[sid]
                 reconcile(workspace, ledger, publisher, active)
+                if prefetcher and not stopping:
+                    prefetcher.top_up(ledger)
                 while not stopping and len(active) < workers:
                     job = ledger.claim()
                     if not job:
                         break
                     sid = job["id"]
+                    if prefetcher:
+                        prefetcher.wait(sid)
                     path = (
                         workspace.output
                         / "logs"
@@ -187,6 +244,8 @@ def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False):
         # Unexpected coordinator errors must not leave unmanaged running jobs.
         if auto:
             auto.shutdown()
+        if prefetcher:
+            prefetcher.close()
         for proc, log in active.values():
             if proc.poll() is None:
                 proc.terminate()

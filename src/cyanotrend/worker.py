@@ -94,7 +94,7 @@ def process(workspace, sid, attempt):
             with metrics.stage("total"):
                 with metrics.stage("reference_loading"):
                     lakes = catalogue.candidate_lakes_for_scene(
-                        scene, references.load_lakes(workspace, region=scene.get("lake_region", "WORLD"))
+                        scene, references.load_lakes_cached(workspace, region=scene.get("lake_region", "WORLD"))
                     )
                 if scene.get("lake_region") == "USA" and digest(workspace.references / "cb_2025_us_state_5m.zip") != scene.get("lake_region_source_sha256"):
                     raise ValueError("USA HydroLAKES selection boundary differs from saved plan")
@@ -159,9 +159,12 @@ def process(workspace, sid, attempt):
                     table = table.merge(additional, on="Hylak_id", how="left", validate="many_to_one", sort=False)
                     raster = exports.EXPORT_DIR / "snap_complete" / meta["files"]["snap_all_science_netcdf"]
                 with metrics.stage("nasa_cyan_comparison"):
-                    from .nasa_cyan import compare_scene
+                    from .nasa_cyan import compare_scene, lakes_in_nasa_footprint
+                    # NASA CyAN tiles cover CONUS and Alaska only. Without any such
+                    # lake the daily catalogue cannot supply a value, so it is not queried.
                     table, comparison, nasa_metadata = compare_scene(
-                        table, lakes, scene["start"], workspace.references / "obpg_cyan"
+                        table, lakes, scene["start"], workspace.references / "obpg_cyan",
+                        discover=lakes_in_nasa_footprint(lakes),
                     )
                     meta["nasa_cyan_comparison"] = nasa_metadata
                 with metrics.stage("packaging"):

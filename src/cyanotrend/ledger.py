@@ -14,6 +14,9 @@ import time
 from pathlib import Path
 from .common import utcnow
 
+# Shared by claim() and queued() so the prefetcher sees exactly the next claims.
+QUEUE_WHERE = "status IN ('queued','retry') AND attempts < retry_start_attempt + 3 AND next_attempt<=?"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scenes (
  id TEXT PRIMARY KEY, scene_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
@@ -141,11 +144,20 @@ class Ledger:
                         ),
                     )
 
+    def queued(self, limit):
+        """The scenes claim() would take next, in the same order, without claiming them."""
+        with self.connect() as c:
+            rows = c.execute(
+                f"SELECT * FROM scenes WHERE {QUEUE_WHERE} ORDER BY created,id LIMIT ?",
+                (time.time(), int(limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def claim(self):
         with self.connect() as c:
             c.execute("BEGIN IMMEDIATE")
             row = c.execute(
-                "SELECT * FROM scenes WHERE status IN ('queued','retry') AND attempts < retry_start_attempt + 3 AND next_attempt<=? ORDER BY created,id LIMIT 1",
+                f"SELECT * FROM scenes WHERE {QUEUE_WHERE} ORDER BY created,id LIMIT 1",
                 (time.time(),),
             ).fetchone()
             if row is None:

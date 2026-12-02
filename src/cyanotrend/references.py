@@ -180,6 +180,41 @@ def load_lakes(workspace, with_admin=True, region="WORLD"):
     return g
 
 
+def load_lakes_cached(workspace, region="WORLD"):
+    """Same table as load_lakes(with_admin=True), built once per reference and region.
+
+    The pickle is written beside the reference files and keyed by reference_id, so
+    every scene reads the identical table that a fresh build would produce. A
+    corrupt or missing file is rebuilt under a lock; the result is never edited.
+    """
+    import pandas as pd
+
+    m = manifest(workspace)
+    folder = workspace.references / "lake_tables"
+    path = folder / f"{m['reference_id'][:16]}_{region}.pkl"
+
+    def read():
+        try:
+            return pd.read_pickle(path)
+        except Exception:
+            return None
+
+    if path.is_file():
+        cached = read()
+        if cached is not None:
+            return cached
+    with file_lock(folder / f".{path.stem}.lock"):
+        if path.is_file():
+            cached = read()
+            if cached is not None:
+                return cached
+        lakes = load_lakes(workspace, with_admin=True, region=region)
+        temporary = path.with_suffix(".pkl.part")
+        lakes.to_pickle(temporary)
+        temporary.replace(path)
+    return lakes
+
+
 def assign_states(lakes, admin):
     import geopandas as gpd
 
