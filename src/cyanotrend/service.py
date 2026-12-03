@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 from .common import file_lock, utcnow
 from .ledger import Ledger
 from .publication import Publisher
@@ -83,12 +84,24 @@ def reconcile(workspace, ledger, publisher, active_ids=()):
             raise
 
 
-def _download(scene):
-    """The same staging call a worker makes for its own scene."""
-    from .core import staging
+def _download(workspace, sid, scene):
+    """The same staging call a worker makes for its own scene.
 
+    The worker passes its scene folders through execution.configure(); here they
+    are passed explicitly, since prefetch threads share the process settings.
+    """
+    from .core import staging
+    from .execution import SCENE_FOLDERS
+
+    scratch = workspace.scratch / sid
+    folders = {key: scratch / folder for key, folder in SCENE_FOLDERS}
     return staging.stage_scene_efficient(
-        scene, os.environ["CDSE_USERNAME"], os.environ["CDSE_PASSWORD"]
+        scene,
+        os.environ["CDSE_USERNAME"],
+        os.environ["CDSE_PASSWORD"],
+        raw_dir=folders["RAW_L1_DIR"],
+        staging_dir=folders["STAGING_DIR"],
+        export_dir=folders["EXPORT_DIR"],
     )
 
 
@@ -115,7 +128,7 @@ class Prefetcher:
         for row in queued:
             if row["id"] not in self.futures:
                 scene = json.loads(row["scene_json"])
-                self.futures[row["id"]] = self.pool.submit(self.download, scene)
+                self.futures[row["id"]] = self.pool.submit(self.download, row["id"], scene)
 
     def wait(self, sid):
         future = self.futures.pop(sid, None)
@@ -126,7 +139,8 @@ class Prefetcher:
         except Exception as exc:
             print(
                 f"{utcnow()} prefetch for {sid} failed ({type(exc).__name__}); "
-                "the worker will download it",
+                "the worker will download it\n"
+                + "".join(traceback.format_exception(exc)),
                 flush=True,
             )
 
@@ -134,9 +148,37 @@ class Prefetcher:
         self.pool.shutdown(wait=True, cancel_futures=True)
 
 
-def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False, prefetch=False):
+def pin_command(command, core):
+    """Start a worker on one core. taskset execs the worker, so its pid is unchanged.
+
+    Children (l2gen, getanc) inherit the affinity, so a scene's whole serial run
+    stays on its own core and does not migrate or share it with another worker.
+    """
+    return ["taskset", "-c", str(core), *command]
+
+
+def serve(
+    workspace,
+    workers=5,
+    once=False,
+    poll_seconds=5,
+    auto_daily=False,
+    prefetch=False,
+    cores=None,
+):
     if workers < 1:
         raise ValueError("workers must be positive")
+    free_cores = None
+    if cores is not None:
+        cores = sorted(set(int(c) for c in cores))
+        if workers > len(cores):
+            raise ValueError(
+                f"workers ({workers}) must not exceed reserved cores ({len(cores)}); "
+                "each worker is pinned to one core"
+            )
+        if shutil.which("taskset") is None:
+            raise RuntimeError("core pinning needs the taskset command (util-linux)")
+        free_cores = list(cores)
     workspace.ensure()
     from .preflight import check
 
@@ -151,7 +193,11 @@ def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False, pr
     active = {}
     stopping = False
     auto = None
-    prefetcher = Prefetcher(workers, _download) if prefetch else None
+    prefetcher = (
+        Prefetcher(workers, lambda sid, scene: _download(workspace, sid, scene))
+        if prefetch
+        else None
+    )
     if auto_daily:
         from .daily.auto import AutoDaily
 
@@ -172,10 +218,12 @@ def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False, pr
                 auto.start()
             while True:
                 import_plans(workspace, ledger)
-                for sid, (proc, log) in list(active.items()):
+                for sid, (proc, log, core) in list(active.items()):
                     if proc.poll() is not None:
                         log.close()
                         del active[sid]
+                        if core is not None:
+                            free_cores.append(core)
                 reconcile(workspace, ledger, publisher, active)
                 if prefetcher and not stopping:
                     prefetcher.top_up(ledger)
@@ -209,17 +257,24 @@ def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False, pr
                         "--attempt",
                         str(job["attempts"]),
                     ]
+                    core = None
+                    if free_cores is not None:
+                        core = free_cores.pop(0)
+                        command = pin_command(command, core)
                     try:
                         proc = subprocess.Popen(
                             command, stdout=log, stderr=subprocess.STDOUT
                         )
                     except BaseException:
                         log.close()
+                        if core is not None:
+                            free_cores.append(core)
                         ledger.fail(sid, "Unable to start worker")
                         raise
-                    active[sid] = (proc, log)
+                    active[sid] = (proc, log, core)
+                    pinned = "" if core is None else f" on core {core}"
                     print(
-                        f"{utcnow()} started {sid} attempt {job['attempts']} "
+                        f"{utcnow()} started {sid} attempt {job['attempts']}{pinned} "
                         f"(batch {job['attempts'] - job['retry_start_attempt']}/3; {len(active)}/{workers} workers)",
                         flush=True,
                     )
@@ -246,10 +301,10 @@ def serve(workspace, workers=5, once=False, poll_seconds=5, auto_daily=False, pr
             auto.shutdown()
         if prefetcher:
             prefetcher.close()
-        for proc, log in active.values():
+        for proc, log, _core in active.values():
             if proc.poll() is None:
                 proc.terminate()
-        for proc, log in active.values():
+        for proc, log, _core in active.values():
             try:
                 proc.wait(timeout=20)
             except subprocess.TimeoutExpired:

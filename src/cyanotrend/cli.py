@@ -17,6 +17,31 @@ def positive(value):
     return n
 
 
+def core_list(value):
+    """Parse CPU ids such as "0-19" or "0,2,8-11" into a sorted list."""
+    cores = set()
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        low, _, high = part.partition("-")
+        try:
+            lo = int(low)
+            hi = int(high) if high else lo
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"Bad core range: {part!r}")
+        if lo < 0 or hi < lo:
+            raise argparse.ArgumentTypeError(f"Bad core range: {part!r}")
+        cores.update(range(lo, hi + 1))
+    if not cores:
+        raise argparse.ArgumentTypeError("No cores given")
+    if max(cores) >= (os.cpu_count() or 0):
+        raise argparse.ArgumentTypeError(
+            f"Core {max(cores)} is not on this machine (it has {os.cpu_count()})"
+        )
+    return sorted(cores)
+
+
 def catalogue_cap(value):
     n = int(value)
     if n < 0:
@@ -96,6 +121,13 @@ def parser():
         "--once",
         action="store_true",
         help="Exit when queued work and scheduled retries finish",
+    )
+    q.add_argument(
+        "--cores",
+        type=core_list,
+        default=None,
+        help="Reserve these CPU ids, e.g. 0-19; each worker is pinned to one of them "
+        "(needs --workers <= number of cores). Default: no pinning",
     )
     q.add_argument(
         "--auto-daily",
@@ -367,7 +399,14 @@ def dispatch(a):
                 os.environ["CDSE_PASSWORD"] = getpass.getpass(
                     "CDSE password (hidden): "
                 )
-        return serve(ws, a.workers, a.once, auto_daily=a.auto_daily, prefetch=True)
+        return serve(
+            ws,
+            a.workers,
+            a.once,
+            auto_daily=a.auto_daily,
+            prefetch=True,
+            cores=a.cores,
+        )
     if a.command == "verify":
         return verify(ws, a.scene_id)
     ledger = Ledger(ws.db)

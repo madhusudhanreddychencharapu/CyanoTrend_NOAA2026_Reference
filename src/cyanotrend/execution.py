@@ -21,18 +21,23 @@ def die_with_parent():
             os.kill(os.getpid(), signal.SIGTERM)
 
 
+# Settings name -> folder under a scene's scratch directory. Shared by configure()
+# and the prefetcher so a prefetched download lands where the worker looks for it.
+SCENE_FOLDERS = (
+    ("RAW_L1_DIR", "raw"),
+    ("STAGING_DIR", "staging"),
+    ("L2_DIR", "l2"),
+    ("PAR_DIR", "par"),
+    ("LOG_DIR", "logs"),
+    ("EXPORT_DIR", "provenance"),
+)
+
+
 def configure(workspace, scene_dir, telemetry):
     from .core import settings, runtime, utils
 
     settings.OCSSWROOT = workspace.ocssw
-    for key, folder in [
-        ("RAW_L1_DIR", "raw"),
-        ("STAGING_DIR", "staging"),
-        ("L2_DIR", "l2"),
-        ("PAR_DIR", "par"),
-        ("LOG_DIR", "logs"),
-        ("EXPORT_DIR", "provenance"),
-    ]:
+    for key, folder in SCENE_FOLDERS:
         p = scene_dir / folder
         p.mkdir(parents=True, exist_ok=True)
         setattr(settings, key, p)

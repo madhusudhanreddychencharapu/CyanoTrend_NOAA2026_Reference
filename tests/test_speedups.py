@@ -113,7 +113,8 @@ class PrefetchOrder(unittest.TestCase):
             ledger.enqueue(plan, root / "p.json")
             calls = []
 
-            def download(scene):
+            def download(sid, scene):
+                self.assertEqual(sid, scene["id"])
                 calls.append(scene["id"])
                 if scene["name"].endswith("_1"):
                     raise OSError("network")
@@ -125,6 +126,89 @@ class PrefetchOrder(unittest.TestCase):
                 prefetcher.wait(scene["id"])  # the failing one only prints
             prefetcher.close()
             self.assertEqual(sorted(calls), sorted(s["id"] for s in plan["scenes"]))
+
+
+class PrefetchFolders(unittest.TestCase):
+    def test_prefetch_stages_into_the_scene_folders_the_worker_uses(self):
+        import os as _os
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = Workspace.create(root / "out", root / "refs", root / "scratch", root / "ocssw")
+            sid = str(uuid.uuid4())
+            scene = {"id": sid, "name": "S3A_TEST_0"}
+            with patch("cyanotrend.core.staging.stage_scene_efficient", return_value=(None, root / "x.SEN3", "s3_direct")) as stage, patch.dict(
+                _os.environ, {"CDSE_USERNAME": "fixture", "CDSE_PASSWORD": "fixture"}
+            ):
+                service._download(ws, sid, scene)
+            scratch = ws.scratch / sid
+            kwargs = stage.call_args.kwargs
+            self.assertEqual(kwargs["raw_dir"], scratch / "raw")
+            self.assertEqual(kwargs["staging_dir"], scratch / "staging")
+            self.assertEqual(kwargs["export_dir"], scratch / "provenance")
+
+
+class PinnedWorkers(unittest.TestCase):
+    def test_core_list_accepts_ranges_and_lists(self):
+        import argparse
+        import os as _os
+
+        from cyanotrend import cli
+
+        with patch.object(_os, "cpu_count", return_value=128):
+            self.assertEqual(cli.core_list("0-3,8,10-11"), [0, 1, 2, 3, 8, 10, 11])
+            with self.assertRaises(argparse.ArgumentTypeError):
+                cli.core_list("20-5")
+            with self.assertRaises(argparse.ArgumentTypeError):
+                cli.core_list("200")
+
+    def test_pin_command_wraps_worker_on_one_core(self):
+        self.assertEqual(
+            service.pin_command(["python3", "-m", "x"], 7),
+            ["taskset", "-c", "7", "python3", "-m", "x"],
+        )
+
+    def test_more_workers_than_cores_is_refused_before_any_work(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = Workspace.create(root / "out", root / "refs", root / "scratch", root / "ocssw")
+            with self.assertRaisesRegex(ValueError, "must not exceed reserved cores"):
+                service.serve(ws, workers=3, cores=[4, 5], once=True)
+
+    @unittest.skipUnless(__import__("shutil").which("taskset"), "needs taskset")
+    def test_each_worker_runs_on_one_reserved_core(self):
+        import os as _os
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = Workspace.create(root / "out", root / "refs", root / "scratch", root / "ocssw")
+            ws.ensure()
+            ledger = Ledger(ws.db)
+            plan = _plan(6)
+            ledger.enqueue(plan, root / "p.json")
+            seen = []
+            original = subprocess.Popen
+
+            def launch(command, **kw):
+                self.assertEqual(command[0], "taskset")
+                seen.append(int(command[2]))
+                worker_args = command[3:]
+                return original(
+                    [sys.executable, str(Path(__file__).with_name("fake_worker.py")), *worker_args[3:]],
+                    **kw,
+                )
+
+            with patch("cyanotrend.preflight.check", return_value={"ok": True}), patch(
+                "cyanotrend.service.import_plans"
+            ), patch("cyanotrend.service.subprocess.Popen", side_effect=launch), patch.dict(
+                _os.environ, {"CDSE_USERNAME": "fixture", "CDSE_PASSWORD": "fixture"}
+            ):
+                result = service.serve(ws, workers=2, once=True, poll_seconds=0.02, cores=[4, 5])
+            self.assertEqual(result["counts"], {"done": 6})
+            self.assertEqual(len(seen), 6)
+            self.assertTrue(set(seen) <= {4, 5})
 
 
 class ServeWithPrefetch(unittest.TestCase):
@@ -149,8 +233,9 @@ class ServeWithPrefetch(unittest.TestCase):
                     **kw,
                 )
 
-            def fake_download(scene):
-                downloads.append(scene["id"])
+            def fake_download(workspace, sid, scene):
+                self.assertEqual(sid, scene["id"])
+                downloads.append(sid)
 
             with patch("cyanotrend.preflight.check", return_value={"ok": True}), patch(
                 "cyanotrend.service.import_plans"

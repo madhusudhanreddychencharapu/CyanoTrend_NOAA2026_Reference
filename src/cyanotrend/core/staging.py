@@ -61,13 +61,28 @@ def validate_sen3(path: Path) -> Path:
 
 
 def download_cdse_scene(
-    scene: dict[str, Any], username: str, password: str
+    scene: dict[str, Any],
+    username: str,
+    password: str,
+    *,
+    raw_dir: Path | None = None,
+    staging_dir: Path | None = None,
+    export_dir: Path | None = None,
 ) -> tuple[Path, Path]:
-    """Resume a CDSE ZIP download, preserve it, and stage its .SEN3 product."""
+    """Resume a CDSE ZIP download, preserve it, and stage its .SEN3 product.
+
+    The folders default to the process-wide settings the worker configures. A
+    prefetch thread passes its scene's folders explicitly, because it cannot rely
+    on those process-wide settings.
+    """
+    raw_dir = Path(raw_dir) if raw_dir is not None else _m_settings.RAW_L1_DIR
+    staging_dir = Path(staging_dir) if staging_dir is not None else _m_settings.STAGING_DIR
+    export_dir = Path(export_dir) if export_dir is not None else _m_settings.EXPORT_DIR
     product_name = str(scene["name"]).removesuffix(".SEN3")
-    zip_path = _m_settings.RAW_L1_DIR / f"{product_name}.zip"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = raw_dir / f"{product_name}.zip"
     partial = zip_path.with_suffix(".zip.part")
-    stage_root = _m_settings.STAGING_DIR / product_name
+    stage_root = staging_dir / product_name
     existing_products = (
         list(stage_root.rglob("xfdumanifest.xml")) if stage_root.exists() else []
     )
@@ -131,20 +146,23 @@ def download_cdse_scene(
         "staged_sen3": str(sen3_path),
     }
     _m_utils.write_json(
-        _m_settings.EXPORT_DIR / product_name / "l1_archive_manifest.json",
+        export_dir / product_name / "l1_archive_manifest.json",
         archive_manifest,
     )
     return (zip_path, sen3_path)
 
 
-def stage_existing_input(path: str | Path) -> tuple[Path | None, Path]:
+def stage_existing_input(
+    path: str | Path, *, staging_dir: Path | None = None
+) -> tuple[Path | None, Path]:
     """Use an existing .SEN3 directory or stage an existing CDSE ZIP."""
     path = Path(path).expanduser().resolve()
     if path.is_dir():
         return (None, validate_sen3(path))
     if path.suffix.lower() == ".zip" and path.is_file():
         product_name = path.stem
-        stage_root = _m_settings.STAGING_DIR / product_name
+        base = Path(staging_dir) if staging_dir is not None else _m_settings.STAGING_DIR
+        stage_root = base / product_name
         manifests = (
             list(stage_root.rglob("xfdumanifest.xml")) if stage_root.exists() else []
         )
@@ -216,14 +234,18 @@ def _split_s3_path(s3_path: str) -> tuple[str, str]:
 
 
 def download_scene_s3_direct(
-    scene: dict[str, Any], username: str, password: str, workers: int = 6
+    scene: dict[str, Any],
+    username: str,
+    password: str,
+    workers: int = 6,
+    *,
+    staging_dir: Path | None = None,
 ) -> Path:
     """Download the SEN3 object tree directly. Existing same-size files are reused."""
     client = temporary_s3_client(username, password)
     bucket, prefix = _split_s3_path(scene.get("s3_path"))
-    target = (
-        _m_settings.STAGING_DIR / f"{str(scene['name']).removesuffix('.SEN3')}.SEN3"
-    )
+    base = Path(staging_dir) if staging_dir is not None else _m_settings.STAGING_DIR
+    target = base / f"{str(scene['name']).removesuffix('.SEN3')}.SEN3"
     target.mkdir(parents=True, exist_ok=True)
     paginator = client.get_paginator("list_objects_v2")
     objects = []
@@ -267,7 +289,14 @@ def download_scene_s3_direct(
 
 
 def stage_scene_efficient(
-    scene: dict[str, Any], username: str, password: str, method: str = None
+    scene: dict[str, Any],
+    username: str,
+    password: str,
+    method: str = None,
+    *,
+    raw_dir: Path | None = None,
+    staging_dir: Path | None = None,
+    export_dir: Path | None = None,
 ) -> tuple[Path | None, Path, str]:
     name = str(scene.get("name", ""))
     if not name or Path(name).name != name or "\\" in name or name in {".", ".."}:
@@ -275,7 +304,7 @@ def stage_scene_efficient(
     if method is None:
         method = _m_settings.DOWNLOAD_METHOD
     if scene.get("local_input"):
-        raw, sen3 = stage_existing_input(scene["local_input"])
+        raw, sen3 = stage_existing_input(scene["local_input"], staging_dir=staging_dir)
         return raw, sen3, "local_input"
     method = str(method).lower()
     if method not in {"auto", "s3", "zip"}:
@@ -284,7 +313,9 @@ def stage_scene_efficient(
         try:
             return (
                 None,
-                download_scene_s3_direct(scene, username, password),
+                download_scene_s3_direct(
+                    scene, username, password, staging_dir=staging_dir
+                ),
                 "s3_direct",
             )
         except Exception as exc:
@@ -293,5 +324,12 @@ def stage_scene_efficient(
             print(
                 f"S3 direct staging failed ({type(exc).__name__}); using ZIP fallback"
             )
-    raw_zip, sen3 = download_cdse_scene(scene, username, password)
+    raw_zip, sen3 = download_cdse_scene(
+        scene,
+        username,
+        password,
+        raw_dir=raw_dir,
+        staging_dir=staging_dir,
+        export_dir=export_dir,
+    )
     return (raw_zip, sen3, "odata_zip_fallback")
