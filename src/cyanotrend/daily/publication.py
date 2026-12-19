@@ -1,7 +1,7 @@
-"""Country/state folders and recoverable publication of daily files and the daily master.
+"""Country/state folders and recoverable publication of daily files.
 
-All numerical rows and cells arrive already calculated. This module only groups
-them for storage and replaces a date in the master under the daily writer lock.
+All numerical rows and cells arrive already calculated. This module groups them for storage. The
+combined daily file is built separately by merge-daily (merge_daily.py).
 """
 from __future__ import annotations
 
@@ -88,31 +88,20 @@ def merge_log_text(day, country, state_name, manifest, run, written, finished):
     return "\n".join(lines) + "\n"
 
 
+LEGACY_MASTER_TARGETS = ("master_merged_daily.csv", "master_merged_daily_backup.csv")
+
+
 class DailyPublisher:
-    """Caller holds .daily.lock. A journal can finish interrupted file replacements."""
+    """Caller holds .daily.lock. Writes per-state products only; merge-daily builds the combined file."""
 
     def __init__(self, workspace, columns):
         self.root = workspace.output / "daily"
         self.columns = list(columns)
-        self.master = self.root / "master_merged_daily.csv"
-        self.backup = self.root / "master_merged_daily_backup.csv"
         self.journal = self.root / ".publication.json"
 
     def initialize(self):
         self.root.mkdir(parents=True, exist_ok=True)
         self.recover()
-        if not self.master.exists():
-            if self.backup.exists():
-                raise ValueError("Daily master is missing while its backup exists")
-            with self.master.open("x", newline="") as f:
-                csv.writer(f).writerow(self.columns)
-                f.flush()
-                os.fsync(f.fileno())
-            os.link(self.master, self.backup)
-            sync_dir(self.root)
-        with self.master.open(newline="") as f:
-            if next(csv.reader(f), None) != self.columns:
-                raise ValueError("Daily master schema mismatch")
 
     def stage(self):
         folder = self.root / ".pending" / uuid.uuid4().hex
@@ -129,6 +118,10 @@ class DailyPublisher:
         if not self.journal.exists():
             return
         record = json.loads(self.journal.read_text())
+        if any(Path(item["target"]).name in LEGACY_MASTER_TARGETS for item in record["files"]):
+            # Written only by the older publisher that rewrote the daily master. Replaying it would
+            # rewrite that file, so refuse and let a person decide.
+            raise RuntimeError("Legacy daily-master publication journal is present; finish or remove it by hand")
         # Validate every recoverable file before changing any of them.
         for item in record["files"]:
             target, source = self._path(item["target"]), self._path(item["source"])
@@ -148,17 +141,17 @@ class DailyPublisher:
             target.unlink(missing_ok=True)
             if target.parent.exists():
                 sync_dir(target.parent)
-        # Remove the journal last. Replaying it preserves the same prior master.
+        # Remove the journal last, then the staging folder it names.
         self.journal.unlink()
         sync_dir(self.root)
         shutil.rmtree(self._path(record["staging"]))
 
     def publish(self, day, rows, products, staging, replace_ids=None):
-        """Commit all state products for one date plus its deduplicated master rows.
+        """Commit the state products of one date (all or nothing).
 
-        replace_ids: None replaces the whole date in the master and removes the date's files of states
-        that no longer have a record. A set of Hylak_ids (a run limited to one state) replaces only
-        those lakes' rows and leaves every other lake's rows and every other folder untouched.
+        rows: the date's lake rows; checked for wrong dates and duplicates only, they are not written here.
+        replace_ids: None replaces the whole date and removes the date's files of states that no longer
+        have a record. A set of Hylak_ids limits the run to those lakes and leaves other states' folders alone.
         """
         self.initialize()
         stamp = day.isoformat()
@@ -172,29 +165,6 @@ class DailyPublisher:
             replace_ids = {int(i) for i in replace_ids}
             if any(key[1] not in replace_ids for key in keys):
                 raise ValueError("Restricted daily publication contains a lake outside its scope")
-        new_master = staging / "master.next.csv"
-        with self.master.open(newline="") as src, new_master.open("w", newline="") as dst:
-            reader = csv.DictReader(src)
-            if reader.fieldnames != self.columns:
-                raise ValueError("Daily master schema mismatch")
-            writer = csv.DictWriter(dst, fieldnames=self.columns)
-            writer.writeheader()
-            previous_keys = set()
-            for row in reader:
-                key = (row["date_solar"], int(row["Hylak_id"]))
-                date.fromisoformat(key[0])
-                if key in previous_keys:
-                    raise ValueError("Duplicate lake/date key in existing daily master")
-                previous_keys.add(key)
-                if key[0] != stamp or (replace_ids is not None and key[1] not in replace_ids):
-                    writer.writerow(row)
-            writer.writerows(rows)
-            dst.flush()
-            os.fsync(dst.fileno())
-        # Snapshot the previous master before any replacement. This also works
-        # when a rerun produces identical bytes and when recovery runs twice.
-        previous = staging / "master.previous.csv"
-        os.link(self.master, previous)
         targets = {str(Path(target)) for target in products}
         remove = []
         # Every state folder of this date has a grid file, so the grid names find all of them.
@@ -205,11 +175,8 @@ class DailyPublisher:
                 relative = str(old.with_name(prefix + suffix).relative_to(self.root))
                 if relative not in targets:
                     remove.append(relative)
-        all_products = list(products.items()) + [
-            (self.backup.name, previous), (self.master.name, new_master),
-        ]
         files = []
-        for relative, source in all_products:
+        for relative, source in products.items():
             self._path(relative)
             with Path(source).open("rb") as f:
                 os.fsync(f.fileno())

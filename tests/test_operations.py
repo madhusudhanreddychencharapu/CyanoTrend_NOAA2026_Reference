@@ -12,7 +12,7 @@ from unittest.mock import patch
 import uuid
 import zipfile
 
-from cyanotrend.common import Workspace
+from cyanotrend.common import Workspace, digest
 from cyanotrend.ledger import Ledger
 from cyanotrend.publication import Publisher
 from cyanotrend.planning import date_chunks
@@ -108,50 +108,51 @@ class Operations(unittest.TestCase):
         self.assertIsNone(self.ledger.claim())
         self.assertEqual(self.ledger.scene(s["id"])["status"], "failed")
 
-    def test_backup_previous_master_and_duplicate_publication(self):
+    def test_publish_writes_no_master_csv_and_republish_is_a_no_op(self):
         a, b = self.scene(), self.scene()
         self.enqueue([a, b])
         self.publisher.publish(a, "ref", self.archive(a))
-        first = self.publisher.master.read_bytes()
         self.publisher.publish(b, "ref", self.archive(b))
-        self.assertEqual(self.publisher.backup.read_bytes(), first)
         self.publisher.publish(b, "ref", self.ws.archive(b))
-        with self.publisher.master.open() as f:
-            rows = list(csv.DictReader(f))
-        self.assertEqual(len(rows), 2)
+        self.assertEqual(self.ledger.scene(b["id"])["status"], "done")
+        self.assertFalse((self.ws.output / "master.csv").exists())
+        self.assertFalse((self.ws.output / "master_backup.csv").exists())
 
-    def test_crash_after_master_replaced_before_ledger_commit(self):
+    def test_crash_between_moving_the_archive_and_marking_done_is_finished_on_retry(self):
         s = self.scene()
         self.enqueue([s])
-        p = self.archive(s)
+        candidate = self.archive(s)
         original = self.ledger.update
 
-        def fail_done(sid, **kw):
-            if kw.get("status") == "done":
+        def crash_before_done(sid, **fields):
+            if fields.get("status") == "done":
                 raise OSError("Simulated crash")
-            return original(sid, **kw)
+            return original(sid, **fields)
 
-        with patch.object(self.ledger, "update", side_effect=fail_done):
+        with patch.object(self.ledger, "update", side_effect=crash_before_done):
             with self.assertRaises(OSError):
-                self.publisher.publish(s, "ref", p)
-        backup = self.publisher.backup.read_bytes()
-        Publisher(self.ws, self.ledger).recover()
-        self.assertEqual(self.publisher.backup.read_bytes(), backup)
-        self.assertEqual(self.ledger.scene(s["id"])["status"], "done")
-        with self.publisher.master.open() as f:
-            self.assertEqual(len(list(csv.DictReader(f))), 1)
+                self.publisher.publish(s, "ref", candidate)
+        record = self.ledger.scene(s["id"])
+        self.assertEqual(record["status"], "publishing")
+        final = self.ws.archive(json.loads(record["scene_json"]))
+        self.assertTrue(final.is_file())
+        # reconcile() retries with the archive that is already in place.
+        self.publisher.publish(s, "ref", final)
+        record = self.ledger.scene(s["id"])
+        self.assertEqual(record["status"], "done")
+        self.assertEqual(record["archive_sha256"], digest(final))
 
-    def test_crash_before_master_replacement(self):
+    def test_crash_before_archive_move_leaves_the_candidate_for_retry(self):
         s = self.scene()
         self.enqueue([s])
-        p = self.archive(s)
-        with patch.object(self.publisher, "recover", side_effect=OSError("crash")):
+        candidate = self.archive(s)
+        with patch("cyanotrend.publication.os.replace", side_effect=OSError("crash")):
             with self.assertRaises(OSError):
-                self.publisher.publish(s, "ref", p)
-        self.assertTrue(self.publisher.journal.exists())
-        Publisher(self.ws, self.ledger).recover()
-        with self.publisher.master.open() as f:
-            self.assertEqual(len(list(csv.DictReader(f))), 1)
+                self.publisher.publish(s, "ref", candidate)
+        self.assertTrue(candidate.exists())
+        self.assertNotEqual(self.ledger.scene(s["id"])["status"], "done")
+        self.publisher.publish(s, "ref", candidate)
+        self.assertEqual(self.ledger.scene(s["id"])["status"], "done")
 
     def test_restart_recovers_finished_worker_without_reprocessing(self):
         s = self.scene()
@@ -191,12 +192,24 @@ class Operations(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HydroLAKES universe differs"):
             self.ledger.enqueue({"id":"usa", "created":"now", "reference_id":"ref", "selection":{"lake_region":"USA"}, "scenes":[scene]}, Path("usa.json"))
 
-    def test_old_master_schema_is_not_relabelled(self):
-        self.publisher.master.write_text("scene_id,Hylak_id,native_polygon_pixels\n")
-        before = self.publisher.master.read_bytes()
-        with self.assertRaisesRegex(ValueError, "Master CSV schema mismatch"):
-            self.publisher.initialize()
-        self.assertEqual(self.publisher.master.read_bytes(), before)
+    def test_legacy_publication_journal_is_refused_and_the_archive_is_left_alone(self):
+        (self.ws.output / ".publication.json").write_text("{}")
+        s = self.scene()
+        self.enqueue([s])
+        candidate = self.archive(s)
+        with self.assertRaisesRegex(RuntimeError, "Legacy master publication journal"):
+            self.publisher.publish(s, "ref", candidate)
+        self.assertTrue(candidate.exists())
+        self.assertEqual(self.ledger.scene(s["id"])["status"], "queued")
+
+    def test_old_master_csv_is_never_rewritten_by_publication(self):
+        self.ws.output.mkdir(parents=True, exist_ok=True)
+        (self.ws.output / "master.csv").write_text("scene_id,Hylak_id,native_polygon_pixels\n")
+        before = (self.ws.output / "master.csv").read_bytes()
+        s = self.scene()
+        self.enqueue([s])
+        self.publisher.publish(s, "ref", self.archive(s))
+        self.assertEqual((self.ws.output / "master.csv").read_bytes(), before)
 
     def test_failed_scratch_is_retained_like_notebook(self):
         scene = self.scene()

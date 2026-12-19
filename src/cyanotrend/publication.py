@@ -1,8 +1,9 @@
-"""Single-writer, recoverable ZIP/master publication.
+"""Scene ZIP publication. The combined CSV is no longer written here.
 
-The journal bridges filesystem replacements and SQLite commits. Recovery checks
-content hashes, so a crash after CSV replacement cannot append the scene twice.
-The backup is the previous committed master, not a mirror of the current one.
+Publishing verifies a scene ZIP, moves it into its final folder and marks the scene done in the
+ledger. `merge-scenes` (merge_scenes.py) later appends finished scenes to master_upd.csv.
+A crash between moving the ZIP and marking the scene done leaves the scene 'publishing'; the next
+run validates the same ZIP again and finishes the publication.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import json
 import os
 import zipfile
 from pathlib import Path
-from .common import atomic_json, digest, sync_dir, utcnow
+from .common import digest, sync_dir
 from .schema import COLUMNS, NASA_DETECTION_COLUMN, NASA_MEASUREMENT_COLUMNS
 
 
@@ -84,71 +85,21 @@ def validate_archive(path, scene_id, reference_id):
 
 
 class Publisher:
+    """Publishes one verified scene ZIP. It never writes master.csv or a backup of it."""
+
     def __init__(self, workspace, ledger):
         self.ws = workspace
         self.ledger = ledger
-        self.master = workspace.output / "master.csv"
-        self.backup = workspace.output / "master_backup.csv"
-        self.pending = workspace.output / ".master.pending.csv"
-        self.journal = workspace.output / ".publication.json"
+        self.legacy_journal = workspace.output / ".publication.json"
 
     def initialize(self):
-        if self.journal.exists():
-            self.recover()
-        if not self.master.exists():
-            # Header-only master is the initial successful version.
-            if any(r["status"] == "done" for r in self.ledger.rows()):
-                raise RuntimeError(
-                    "Master CSV is missing although completed scenes exist"
-                )
-            with self.master.open("x", newline="") as f:
-                csv.writer(f).writerow(COLUMNS)
-                f.flush()
-                os.fsync(f.fileno())
-            if not self.backup.exists():
-                os.link(self.master, self.backup)
-            sync_dir(self.master.parent)
-        with self.master.open(newline="") as f:
-            if next(csv.reader(f), None) != COLUMNS:
-                raise ValueError("Master CSV schema mismatch")
-
-    def recover(self):
-        if not self.journal.exists():
-            return
-        j = json.loads(self.journal.read_text())
-        # Replacing master is idempotent: never rotate the backup again if the
-        # new master already reached disk before an interrupted ledger commit.
-        current = digest(self.master) if self.master.exists() else None
-        if current != j["new_sha256"]:
-            if (
-                current != j["old_sha256"]
-                or not self.pending.exists()
-                or digest(self.pending) != j["new_sha256"]
-            ):
-                raise RuntimeError(
-                    "Publication recovery requires intact master and pending CSV; files left untouched"
-                )
-            previous = self.backup.with_name(".master.previous.csv")
-            previous.unlink(missing_ok=True)
-            os.link(self.master, previous)
-            os.replace(previous, self.backup)
-            sync_dir(self.master.parent)
-            os.replace(self.pending, self.master)
-            sync_dir(self.master.parent)
-        archive = Path(j["archive"])
-        if not archive.is_file() or digest(archive) != j["archive_sha256"]:
-            raise RuntimeError("Publication archive is missing or changed")
-        self.ledger.update(
-            j["scene_id"],
-            status="done",
-            stage="complete",
-            error=None,
-            archive=j["archive"],
-            archive_sha256=j["archive_sha256"],
-            rows=j["rows"],
-        )
-        self.journal.unlink()
-        sync_dir(self.master.parent)
+        if self.legacy_journal.exists():
+            # Written only by the older master-rewrite publisher. Replaying it would rewrite master.csv,
+            # so refuse and let a person decide how to finish that publication.
+            raise RuntimeError(
+                "Legacy master publication journal .publication.json is present; "
+                "finish or remove it by hand before publishing"
+            )
 
     def publish(self, scene, reference_id, candidate):
         self.initialize()
@@ -167,35 +118,15 @@ class Publisher:
             # Worker already writes candidate on output filesystem, so rename is atomic.
             os.replace(candidate, final)
             sync_dir(final.parent)
+        self.ledger.update(sid, status="publishing", stage="archive", archive=str(final))
+        # If the process stops before this line, the scene stays 'publishing' and reconcile()
+        # validates the archive again on the next run.
         self.ledger.update(
-            sid, status="publishing", stage="master_csv", archive=str(final)
+            sid,
+            status="done",
+            stage="complete",
+            error=None,
+            archive=str(final),
+            archive_sha256=digest(final),
+            rows=len(rows),
         )
-        old_hash = digest(self.master)
-        with self.master.open(newline="") as src, self.pending.open(
-            "w", newline=""
-        ) as dst:
-            reader = csv.DictReader(src)
-            writer = csv.DictWriter(dst, fieldnames=COLUMNS)
-            writer.writeheader()
-            for row in reader:
-                if row["scene_id"] == sid:
-                    raise RuntimeError(
-                        "Scene already occurs in master without completed ledger state; refusing duplicate append"
-                    )
-                writer.writerow(row)
-            writer.writerows(rows)
-            dst.flush()
-            os.fsync(dst.fileno())
-        atomic_json(
-            self.journal,
-            {
-                "scene_id": sid,
-                "archive": str(final),
-                "archive_sha256": digest(final),
-                "rows": len(rows),
-                "old_sha256": old_hash,
-                "new_sha256": digest(self.pending),
-                "created": utcnow(),
-            },
-        )
-        self.recover()

@@ -22,8 +22,8 @@ For each solar date:
 5. Publish date-named lakes CSV, manifest JSON, grid NC and science NC under
    <output>/daily/<country>/<state>/<year>/<month>/<day>/ for every country.
    A lake shared by several states or countries has one record, under the region
-   that processed it first (regions.py). Replace this date in the daily master
-   and preserve its previous version.
+   that processed it first (regions.py). The combined daily file is not written here:
+   merge-daily appends new daily ZIPs to master_merged_daily_upd.csv.
 
 This module reads processed native/grid results and the original NASA daily
 product. It never processes or queues scenes. Publication metadata timestamps
@@ -592,7 +592,7 @@ def run_daily(workspace, start, end, method="area", catalogue=None, lakes=None, 
     admin: ADM1 boundaries (default: the prepared reference boundaries, loaded only when needed).
     country + state_id: merge only the lakes that touch that state and are filed under it. That is
     the same lake selection as `plan --state-id`, and it keeps the run fast. Rows of other lakes
-    in the daily master and the folders of other states are left exactly as they are.
+    and the folders of other states are left exactly as they are.
     run_id: the `daily_runs` row a coordinator (`run --auto-daily`) opened for this single date; without it
     every date merged here gets its own row. Either way the ledger keeps the history of merges.
     """

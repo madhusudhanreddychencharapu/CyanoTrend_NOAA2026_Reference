@@ -119,5 +119,7 @@ def test_daily_outputs_include_independent_indices_cloud_counts_and_one_nasa_cou
         for name in INDICES:
             assert name in ds.variables
         assert np.allclose(ds["NDCI"][:], -0.2)
-    with (ws.output / "daily/master_merged_daily.csv").open() as f:
+    from cyanotrend import merge_daily
+    merge_daily.merge(ws)
+    with (ws.output / "daily/master_merged_daily_upd.csv").open() as f:
         assert next(csv.DictReader(f)) == row

@@ -193,6 +193,19 @@ def parser():
         "verify", help="Verify completed archive checksums and master CSV row identity"
     )
     q.add_argument("--scene-id")
+    q = sub.add_parser(
+        "merge-scenes",
+        help="Append finished scenes not yet in master_upd.csv (never rewrites the file)",
+    )
+    q.add_argument(
+        "--check-checksums",
+        action="store_true",
+        help="Also check each archive's SHA-256 against the ledger (reads every ZIP in full; slow)",
+    )
+    sub.add_parser(
+        "merge-daily",
+        help="Append daily ZIPs not yet in master_merged_daily_upd.csv (never rewrites the file)",
+    )
     return p
 
 
@@ -255,22 +268,33 @@ def verify(workspace, scene_id=None):
     errors = []
     counts = {}
     keys = set()
-    master = workspace.output / "master.csv"
-    if not master.exists():
-        errors.append("master.csv is missing")
-    else:
-        from .schema import COLUMNS
+    import json
+    from .merge_scenes import CSV_NAME, RECORD_NAME
+    from .schema import COLUMNS
 
+    master = workspace.output / CSV_NAME
+    record_path = workspace.output / RECORD_NAME
+    if master.exists():
         with master.open(newline="") as f:
             reader = csv.DictReader(f)
             if reader.fieldnames != COLUMNS:
-                errors.append("Master schema mismatch")
+                errors.append(f"{CSV_NAME} schema mismatch")
             for row in reader:
                 key = (row["scene_id"], row["Hylak_id"])
                 if key in keys:
-                    errors.append(f"Duplicate master key: {key}")
+                    errors.append(f"Duplicate {CSV_NAME} key: {key}")
                 keys.add(key)
                 counts[row["scene_id"]] = counts.get(row["scene_id"], 0) + 1
+    listed = {}
+    if record_path.exists():
+        record = json.loads(record_path.read_text())
+        listed = {item["id"]: item["rows"] for item in record["items"]}
+        if not master.exists() or master.stat().st_size != record["bytes"]:
+            errors.append(f"{CSV_NAME} length differs from {RECORD_NAME}")
+        for sid, rows in listed.items():
+            if counts.get(sid, 0) != rows:
+                errors.append(f"Merged scene row count differs from record: {sid}")
+    not_yet_merged = []
     checked = 0
     for row in ledger.rows("done"):
         if scene_id and row["id"] != scene_id:
@@ -288,18 +312,20 @@ def verify(workspace, scene_id=None):
             if not p.is_file() or digest(p) != row["archive_sha256"]:
                 raise ValueError("archive checksum mismatch/missing")
             meta, table = validate_archive(p, row["id"], row["reference_id"])
-            if len(table) != counts.get(row["id"], 0):
-                raise ValueError("Master row count mismatch")
+            if row["id"] in listed and len(table) != listed[row["id"]]:
+                raise ValueError("Merged row count differs from archive")
+            if row["id"] not in listed:
+                not_yet_merged.append(row["id"])  # done, but merge-scenes has not appended it yet
             checked += 1
         except (ValueError, OSError) as e:
             errors.append(f"{row['id']}: {e}")
     if scene_id and checked == 0 and not errors:
         errors.append("No completed scene matched the requested ID")
-    return {"ok": not errors, "checked_archives": checked, "errors": errors}
+    return {"ok": not errors, "checked_archives": checked, "not_yet_merged": not_yet_merged, "errors": errors}
 
 
 NEEDS_WORKSPACE = ("daily", "verify", "retry-failed", "status", "plans", "cancel-plan", "cancel-queued",
-                   "scenes", "scene", "coverage", "lakes", "scatter", "progress")
+                   "scenes", "scene", "coverage", "lakes", "scatter", "progress", "merge-scenes", "merge-daily")
 
 
 def dispatch(a):
@@ -340,6 +366,14 @@ def dispatch(a):
         from .planning import create_plan
 
         return create_plan(ws, a.start, a.end, a.country, a.state_id, a.max_scenes, a.lake_region, a.scene_rule)
+    if a.command == "merge-scenes":
+        from .merge_scenes import merge
+
+        return merge(ws, check_checksums=a.check_checksums)
+    if a.command == "merge-daily":
+        from .merge_daily import merge
+
+        return merge(ws)
     if a.command == "daily":
         from .daily.merge import run_daily
 

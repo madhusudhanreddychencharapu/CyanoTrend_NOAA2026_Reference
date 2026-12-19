@@ -46,8 +46,10 @@ def test_two_windows_use_one_download_and_one_scene_publication(tmp_path, monkey
         publisher = Publisher(ws,ledger)
         publisher.publish(scene,'ref',candidate_path(ws,scene['id']))
         assert ledger.scene(scene['id'])['status'] == 'done'
+        from cyanotrend import merge_scenes
         import pandas as pd
-        master = pd.read_csv(ws.output/'master.csv')
+        assert merge_scenes.merge(ws)['scenes_added'] == 1
+        master = pd.read_csv(ws.output/'master_upd.csv')
         assert len(master) == 2 and master.native_lake_pixels.sum() == 12
         assert list(master.state_name) == ['West','East']
         assert len(list(ws.output.rglob('*_lakepixels.nc'))) == 2
